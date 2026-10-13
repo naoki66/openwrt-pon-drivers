@@ -752,11 +752,13 @@ static int airoha_xpon_gpon_handle_ploamd(struct airoha_xpon *xpon,
 				airoha_pon_frontend_set_tx_enable(xpon->frontend,
 				                                 true);
 
-			if (!ret)
-				WRITE_ONCE(xpon->tx_armed, true);
-		}
-		airoha_xpon_gpon_set_state(xpon, AIROHA_XGPON_O3);
-		return 0;
+		if (!ret)
+			WRITE_ONCE(xpon->tx_armed, true);
+	}
+	dev_info(xpon->dev,
+	         "GPON: PLOAMd Upstream_Overhead received; entering O3 (serial-number)\n");
+	airoha_xpon_gpon_set_state(xpon, AIROHA_XGPON_O3);
+	return 0;
 	case AIROHA_GPON_PLOAMD_ASSIGN_ONU_ID:
 		return airoha_xpon_gpon_handle_assign_onu_id(xpon, message);
 	case AIROHA_GPON_PLOAMD_RANGING_TIME:

@@ -9,14 +9,23 @@
 #include "airoha-xpon-epon.h"
 #include "airoha-xpon-private.h"
 
+#define AIROHA_XPON_LED_EXTREMELY_SLOW_BLINK_MS 2000
+#define AIROHA_XPON_LED_HEARTBEAT_ON_MS 900
+#define AIROHA_XPON_LED_HEARTBEAT_OFF_MS 100
+#define AIROHA_XPON_LED_VERY_SLOW_BLINK_MS 1000
+#define AIROHA_XPON_LED_MEDIUM_BLINK_MS 100
 #define AIROHA_XPON_LED_FAST_BLINK_MS 200
 #define AIROHA_XPON_LED_SLOW_BLINK_MS 500
 
 enum airoha_xpon_led_state {
 	AIROHA_XPON_LED_UNKNOWN = -1,
 	AIROHA_XPON_LED_OFF,
-	AIROHA_XPON_LED_FAST_BLINK,
+	AIROHA_XPON_LED_EXTREMELY_SLOW_BLINK,
+	AIROHA_XPON_LED_VERY_SLOW_BLINK,
 	AIROHA_XPON_LED_SLOW_BLINK,
+	AIROHA_XPON_LED_HEARTBEAT,
+	AIROHA_XPON_LED_FAST_BLINK,
+	AIROHA_XPON_LED_MEDIUM_BLINK,
 	AIROHA_XPON_LED_ON,
 };
 
@@ -39,13 +48,30 @@ static void airoha_xpon_led_apply(struct led_trigger *trigger,
 {
 	/* The LED core treats delay_off=0 as steady on and stops the blink timer. */
 	switch (state) {
-	case AIROHA_XPON_LED_FAST_BLINK:
-		led_trigger_blink(trigger, AIROHA_XPON_LED_FAST_BLINK_MS,
-		                  AIROHA_XPON_LED_FAST_BLINK_MS);
+	case AIROHA_XPON_LED_EXTREMELY_SLOW_BLINK:
+		led_trigger_blink(trigger, AIROHA_XPON_LED_EXTREMELY_SLOW_BLINK_MS,
+				AIROHA_XPON_LED_EXTREMELY_SLOW_BLINK_MS);
+		break;
+	case AIROHA_XPON_LED_VERY_SLOW_BLINK:
+		led_trigger_blink(trigger, AIROHA_XPON_LED_VERY_SLOW_BLINK_MS,
+		                  AIROHA_XPON_LED_VERY_SLOW_BLINK_MS);
 		break;
 	case AIROHA_XPON_LED_SLOW_BLINK:
 		led_trigger_blink(trigger, AIROHA_XPON_LED_SLOW_BLINK_MS,
 		                  AIROHA_XPON_LED_SLOW_BLINK_MS);
+		break;
+	case AIROHA_XPON_LED_HEARTBEAT:
+		/* Long on / short off: looks like a "still alive" pulse. */
+		led_trigger_blink(trigger, AIROHA_XPON_LED_HEARTBEAT_ON_MS,
+		                  AIROHA_XPON_LED_HEARTBEAT_OFF_MS);
+		break;
+	case AIROHA_XPON_LED_FAST_BLINK:
+		led_trigger_blink(trigger, AIROHA_XPON_LED_FAST_BLINK_MS,
+		                  AIROHA_XPON_LED_FAST_BLINK_MS);
+		break;
+	case AIROHA_XPON_LED_MEDIUM_BLINK:
+		led_trigger_blink(trigger, AIROHA_XPON_LED_MEDIUM_BLINK_MS,
+		                  AIROHA_XPON_LED_MEDIUM_BLINK_MS);
 		break;
 	case AIROHA_XPON_LED_ON:
 		led_trigger_blink(trigger, 1, 0);
@@ -141,15 +167,41 @@ void airoha_xpon_leds_update(struct airoha_xpon *xpon)
 		                       AIROHA_XPON_LED_ON :
 		                       AIROHA_XPON_LED_FAST_BLINK;
 	} else {
+		/*
+		 * ONU-state LED map (one entry per state, no fallthrough):
+		 *
+		 *   O1 (initial)        VERY_SLOW        0.5 Hz - waiting for optical signal
+		 *   O2 (standby)        FAST             2.5 Hz - sync acquired, awaiting OLT
+		 *   O3 (serial-number)  MEDIUM           5   Hz - SN exchange in progress
+		 *   O4 (ranging)        SLOW             1   Hz - ranging in progress
+		 *   O5 (operation)      ON               steady - service up
+		 *   O6 (pop-up)         HEARTBEAT        1 Hz pulse - LOS pop-up, may recover
+		 *   O7 (emergency stop) EXTREMELY_SLOW   0.25 Hz - link torn down, awaiting
+		                                              re-registration (still lit so
+		                                              the user sees the ONU is alive)
+		 */
 		switch (READ_ONCE(xpon->onu_state)) {
-		case AIROHA_XGPON_O5:
-			registration = AIROHA_XPON_LED_ON;
+		case AIROHA_XGPON_O1:
+			registration = AIROHA_XPON_LED_VERY_SLOW_BLINK;
+			break;
+		case AIROHA_XGPON_O2:
+			registration = AIROHA_XPON_LED_FAST_BLINK;
+			break;
+		case AIROHA_XGPON_O3:
+			registration = AIROHA_XPON_LED_MEDIUM_BLINK;
 			break;
 		case AIROHA_XGPON_O4:
 			registration = AIROHA_XPON_LED_SLOW_BLINK;
 			break;
-		case AIROHA_XGPON_O1:
-		case AIROHA_XGPON_O2:
+		case AIROHA_XGPON_O5:
+			registration = AIROHA_XPON_LED_ON;
+			break;
+		case AIROHA_XGPON_O6:
+			registration = AIROHA_XPON_LED_HEARTBEAT;
+			break;
+		case AIROHA_XGPON_O7:
+			registration = AIROHA_XPON_LED_EXTREMELY_SLOW_BLINK;
+			break;
 		default:
 			registration = AIROHA_XPON_LED_FAST_BLINK;
 			break;
