@@ -13,6 +13,7 @@
 
 #include "airoha-xpon-private.h"
 #include "airoha-xpon-epon.h"
+#include "airoha-xpon-gpon.h"
 
 static const char *airoha_xpon_lifecycle_name(enum airoha_xpon_lifecycle state)
 {
