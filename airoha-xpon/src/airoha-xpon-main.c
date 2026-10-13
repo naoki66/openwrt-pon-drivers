@@ -23,6 +23,7 @@
 #include "airoha-xpon-private.h"
 #include "airoha-xpon-epon.h"
 #include "airoha-xpon-gpon.h"
+#include "airoha-xpon-igmp.h"
 #include "airoha-xpon-oam.h"
 #include "airoha-xpon-omci.h"
 #include "airoha-xpon-xgpon.h"
@@ -779,6 +780,13 @@ static int airoha_xpon_probe(struct platform_device *pdev)
 			"failed to bind the PON controller to the GDM2 netdev\n");
 	airoha_xpon_netlink_register(xpon);
 	airoha_xpon_debugfs_init(xpon);
+
+	/* IGMP/MLD snooping module (disabled by default; userspace enables it). */
+	ret = airoha_xpon_igmp_create(xpon, xpon->pon_netdev, &xpon->igmp);
+	if (ret)
+		dev_warn(dev,
+			 "IGMP/MLD snooping unavailable: %d\n", ret);
+
 	dev_info(dev,
 	         "PON resources bound to %s; mode=%s, MAC irq=%d, PHY irq=%d\n",
 	         xpon->pon_netdev->name,
@@ -797,6 +805,8 @@ static void airoha_xpon_remove(struct platform_device *pdev)
 	airoha_xpon_netlink_unregister(xpon);
 	airoha_eth_pon_unregister_controller(xpon->pon_netdev, xpon);
 	airoha_xpon_controller_stop(xpon);
+	airoha_xpon_igmp_destroy(xpon->igmp);
+	xpon->igmp = NULL;
 }
 
 static const struct of_device_id airoha_xpon_of_match[] = {

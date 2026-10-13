@@ -14,7 +14,7 @@ include $(INCLUDE_DIR)/package.mk
 define KernelPackage/airoha-xpon
   SUBMENU:=Network Devices
   TITLE:=Airoha AN7581/AN7583 xPON MAC support
-  DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583) +kmod-airoha-pon-frontend
+  DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583) +kmod-airoha-pon-frontend +@KERNEL_PACKAGE_kmod-airoha-eth
   FILES:=$(PKG_BUILD_DIR)/airoha-xpon.ko
   AUTOLOAD:=$(call AutoProbe,airoha-xpon)
   KCONFIG:=
@@ -22,6 +22,7 @@ endef
 
 define KernelPackage/airoha-xpon/description
   AN7581/AN7583 xPON MAC controller with OMCI/OAM control interfaces
+  and IGMP/MLD snooping with PPE multicast hardware offload
 endef
 
 define Build/Compile

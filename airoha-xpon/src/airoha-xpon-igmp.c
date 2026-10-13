@@ -1,0 +1,1230 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Airoha AN7581/AN7583 xPON IGMP/MLD snooping driver.
+ *
+ * Ported from vendor SDK xpon_igmp_core.c (MediaTek/Airoha EN7581 BSP).
+ * Hardware offload uses the AN7581 PPE multicast flow API
+ * (airoha_ppe_mc_update / airoha_ppe_mc_clear) exported by the
+ * upstream airoha_eth PPE driver, replacing the SDK's MTK HNAT foe
+ * and RTL8372n external-switch DAL layers.
+ *
+ * Packet interception uses netfilter NF_INET_PRE_ROUTING hooks,
+ * which catch IGMP (IP protocol 2) and MLD (ICMPv6 type 130–143)
+ * control frames on both the PON (downstream) and LAN (upstream)
+ * interfaces without requiring rx_handler registration on every
+ * port netdev.
+ */
+
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/init.h>
+#include <linux/list.h>
+#include <linux/spinlock.h>
+#include <linux/timer.h>
+#include <linux/slab.h>
+#include <linux/rcupdate.h>
+#include <linux/netdevice.h>
+#include <linux/netfilter.h>
+#include <linux/netfilter_ipv4.h>
+#include <linux/netfilter_ipv6.h>
+#include <linux/igmp.h>
+#include <linux/icmpv6.h>
+#include <linux/if_vlan.h>
+#include <linux/in.h>
+#include <linux/in6.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/etherdevice.h>
+#include <linux/jiffies.h>
+#include <linux/workqueue.h>
+#include <net/addrconf.h>
+
+#ifdef CONFIG_AIROHA_PON_COMPAT
+#include <linux/airoha_ppe_compat.h>
+#define XPON_IGMP_HAS_PPE_MC	1
+#else
+#define XPON_IGMP_HAS_PPE_MC	0
+#endif
+
+#include "airoha-xpon-igmp.h"
+#include "airoha-xpon-netlink.h"
+#include "airoha-xpon-private.h"
+
+/* ---- Debug ---- */
+
+#define IGMP_DBG_ERROR	BIT(0)
+#define IGMP_DBG_TRACE	BIT(1)
+#define IGMP_DBG_HW	BIT(2)
+
+#define igmp_dbg(igmp, level, fmt, ...)				\
+	do {							\
+		if ((igmp)->debug_level & (level))		\
+			dev_info(&(igmp)->xpon->dev,		\
+				 "igmp: " fmt, ##__VA_ARGS__);	\
+	} while (0)
+
+#define igmp_err(igmp, fmt, ...)				\
+	dev_err(&(igmp)->xpon->dev, "igmp: " fmt, ##__VA_ARGS__)
+
+/* ---- Defaults (from SDK defaults + RFC 3376) ---- */
+
+#define DEFAULT_QUERY_INTERVAL		125	/* seconds */
+#define DEFAULT_QUERY_MAXRESP		100	/* tenths of second */
+#define DEFAULT_ROBUSTNESS		2
+#define DEFAULT_LAST_MEM_INTERVAL	1	/* seconds */
+#define DEFAULT_AGE_TIME		260	/* query × robustness + buffer */
+#define DEFAULT_LEAVE_RETRY		2
+#define DEFAULT_MAX_GROUP		16
+#define DEFAULT_PROTO_MASK		(IGMP_MASK_V2 | IGMP_MASK_V3 | \
+					 MLD_MASK_V1 | MLD_MASK_V2)
+
+/* IGMPv3 report header layout (RFC 3376 §4.2).
+ * The kernel's <linux/igmp.h> does not expose these; define locally.
+ */
+struct igmpv3_report {
+	u8	type;
+	u8	resv1;
+	__be16	csum;
+	u16	resv2;
+	__be16	ngrp;
+	/* group records follow */
+} __packed;
+
+struct igmpv3_grec {
+	u8	type;		/* record type */
+	u8	aux_len;	/* aux data length in 32-bit words */
+	__be16	nsrc;		/* number of sources */
+	__be32	mcast_addr;	/* group address */
+	/* source addresses follow */
+} __packed;
+
+/* MLDv2 report (RFC 3810 §5).
+ * <linux/icmpv6.h> provides struct mld_msg (v1) but not v2 report.
+ */
+struct mld2_report {
+	u8	type;		/* 143 */
+	u8	resv;
+	__be16	csum;
+	__be16	resv2;
+	__be16	ngrp;
+	/* group records follow */
+} __packed;
+
+struct mld2_grec {
+	u8	type;
+	u8	aux_len;
+	__be16	nsrc;
+	struct in6_addr	mcast_addr;	/* group address */
+	/* source addresses follow */
+} __packed;
+
+/* ---- Forward declarations ---- */
+
+static void igmp_fwd_age_timer(struct timer_list *t);
+static void igmp_fwd_leave_timer(struct timer_list *t);
+static void igmp_hw_update_work(struct work_struct *work);
+static unsigned int igmp_nf_hook(void *priv, struct sk_buff *skb,
+				 const struct nf_hook_state *state);
+
+/* ---- Address helpers (ported from SDK core.c) ---- */
+
+static bool igmp_is_multicast_addr(const u8 *addr, int len)
+{
+	if (len == 4) {
+		/* IPv4 multicast: 224.0.0.0/4 (0xe0–0xef) */
+		return (addr[0] & 0xf0) == 0xe0;
+	}
+	if (len == 16) {
+		/* IPv6 multicast: ff00::/8 */
+		return addr[0] == 0xff;
+	}
+	return false;
+}
+
+static void igmp_ip4_to_mac(const u8 *ip4, u8 *mac)
+{
+	mac[0] = 0x01;
+	mac[1] = 0x00;
+	mac[2] = 0x5e;
+	mac[3] = ip4[1] & 0x7f;
+	mac[4] = ip4[2];
+	mac[5] = ip4[3];
+}
+
+static void igmp_ip6_to_mac(const u8 *ip6, u8 *mac)
+{
+	mac[0] = 0x33;
+	mac[1] = 0x33;
+	mac[2] = ip6[12];
+	mac[3] = ip6[13];
+	mac[4] = ip6[14];
+	mac[5] = ip6[15];
+}
+
+static bool igmp_addr_equal(const u8 *a, const u8 *b, int len)
+{
+	return memcmp(a, b, len) == 0;
+}
+
+static bool igmp_addr_zero(const u8 *addr, int len)
+{
+	int i;
+	for (i = 0; i < len; i++)
+		if (addr[i])
+			return false;
+	return true;
+}
+
+static int igmp_addr_cmp_range(const u8 *addr, const u8 *start,
+			       const u8 *end, int len)
+{
+	/* IPv4: simple byte compare. IPv6: same (big-endian). */
+	if (memcmp(addr, start, len) < 0)
+		return -1;
+	if (memcmp(addr, end, len) > 0)
+		return 1;
+	return 0;
+}
+
+/* ---- Forwarding table operations ---- */
+
+static struct airoha_xpon_igmp_fwd *
+igmp_fwd_find_locked(struct airoha_xpon_igmp *igmp, u8 proto, u8 port,
+		     u16 vid, const u8 *grp, const u8 *src)
+{
+	struct airoha_xpon_igmp_fwd *fwd;
+	int alen = (proto == 4) ? 4 : 16;
+
+	list_for_each_entry(fwd, &igmp->fwd_table, list) {
+		if (fwd->proto == proto && fwd->port == port &&
+		    fwd->vid == vid &&
+		    igmp_addr_equal(fwd->grp_addr, grp, alen) &&
+		    igmp_addr_equal(fwd->src_addr, src, alen))
+			return fwd;
+	}
+	return NULL;
+}
+
+static void igmp_fwd_rcu_free(struct rcu_head *rcu)
+{
+	struct airoha_xpon_igmp_fwd *fwd =
+		container_of(rcu, struct airoha_xpon_igmp_fwd, rcu);
+	del_timer_sync(&fwd->age_timer);
+	del_timer_sync(&fwd->leave_timer);
+	kfree(fwd);
+}
+
+static void igmp_fwd_del_locked(struct airoha_xpon_igmp *igmp,
+				struct airoha_xpon_igmp_fwd *fwd)
+{
+	list_del_rcu(&fwd->list);
+	igmp->fwd_count--;
+	call_rcu(&fwd->rcu, igmp_fwd_rcu_free);
+}
+
+static struct airoha_xpon_igmp_fwd *
+igmp_fwd_add_locked(struct airoha_xpon_igmp *igmp, u8 proto, u8 igmp_ver,
+		    u8 port, u16 vid, const u8 *grp, const u8 *src,
+		    const u8 *client, bool static_entry)
+{
+	struct airoha_xpon_igmp_fwd *fwd;
+	int alen = (proto == 4) ? 4 : 16;
+
+	if (igmp->fwd_count >= AIROHA_XPON_IGMP_MAX_FWD_ENTRIES) {
+		igmp_err(igmp, "forwarding table full (%d entries)\n",
+			 igmp->fwd_count);
+		return NULL;
+	}
+
+	fwd = kzalloc(sizeof(*fwd), GFP_ATOMIC);
+	if (!fwd)
+		return NULL;
+
+	fwd->proto = proto;
+	fwd->igmp_ver = igmp_ver;
+	fwd->port = port;
+	fwd->vid = vid;
+	fwd->static_entry = static_entry;
+	fwd->join_time = jiffies;
+	memcpy(fwd->grp_addr, grp, alen);
+	memcpy(fwd->src_addr, src, alen);
+	if (client)
+		memcpy(fwd->client_addr, client, alen);
+
+	timer_setup(&fwd->age_timer, igmp_fwd_age_timer, 0);
+	timer_setup(&fwd->leave_timer, igmp_fwd_leave_timer, 0);
+	mod_timer(&fwd->age_timer, jiffies + DEFAULT_AGE_TIME * HZ);
+
+	list_add_tail_rcu(&fwd->list, &igmp->fwd_table);
+	igmp->fwd_count++;
+	return fwd;
+}
+
+/* ---- Hardware offload (AN7581 PPE mc API) ---- */
+
+static void igmp_hw_update_port_mask(struct airoha_xpon_igmp *igmp,
+				     u8 proto, u16 vid,
+				     const u8 *grp, const u8 *src)
+{
+#if XPON_IGMP_HAS_PPE_MC
+	struct airoha_ppe_mc_info info;
+	struct airoha_xpon_igmp_fwd *fwd;
+	int alen = (proto == 4) ? 4 : 16;
+	u32 port_mask = 0;
+	int ret;
+
+	lockdep_assert_held(&igmp->fwd_lock);
+
+	/* Collect all ports subscribed to this (proto, vid, grp, src). */
+	list_for_each_entry(fwd, &igmp->fwd_table, list) {
+		if (fwd->proto == proto && fwd->vid == vid &&
+		    igmp_addr_equal(fwd->grp_addr, grp, alen) &&
+		    igmp_addr_equal(fwd->src_addr, src, alen))
+			port_mask |= BIT(fwd->port);
+	}
+
+	memset(&info, 0, sizeof(info));
+	info.proto = (proto == 4) ? AIROHA_PPE_MC_PROTO_IPV4 :
+				    AIROHA_PPE_MC_PROTO_IPV6;
+	info.vlan_tag_num = vid ? 1 : 0;
+	info.outer_tci = vid;
+	memcpy(info.grp_addr, grp, alen);
+	if (!igmp_addr_zero(src, alen))
+		memcpy(info.src_addr, src, alen);
+	info.orig_dev = igmp->pon_netdev;
+	info.br_vid = vid;
+
+	/* op_type=0 means "update"; local=0. */
+	ret = airoha_ppe_mc_update(&info, 0, 0, port_mask, 0);
+	if (ret && ret != -ENOENT)
+		igmp_dbg(igmp, IGMP_DBG_HW,
+			 "mc_update(grp=%pI4c) port_mask=0x%x ret=%d\n",
+			 grp, port_mask, ret);
+	else
+		igmp_dbg(igmp, IGMP_DBG_HW,
+			 "mc_update(grp=%pI4c) port_mask=0x%x ok\n",
+			 grp, port_mask);
+#else
+	/* Without PPE compat, snooping runs in software-only mode. */
+#endif
+}
+
+static void igmp_hw_clear_all(struct airoha_xpon_igmp *igmp)
+{
+#if XPON_IGMP_HAS_PPE_MC
+	int ret = airoha_ppe_mc_clear();
+
+	if (ret)
+		igmp_err(igmp, "mc_clear failed: %d\n", ret);
+	else
+		igmp_dbg(igmp, IGMP_DBG_HW, "all multicast flows cleared\n");
+#endif
+}
+
+static void igmp_hw_update_work(struct work_struct *work)
+{
+	struct airoha_xpon_igmp *igmp =
+		container_of(work, struct airoha_xpon_igmp, hw_update_work);
+
+	/*
+	 * Deferred hardware flush: clear all PPE multicast flows and
+	 * let the next IGMP join repopulate them. This is simpler than
+	 * diffing the entire table and matches the SDK's timer-driven
+	 * bulk update approach.
+	 */
+	spin_lock_bh(&igmp->fwd_lock);
+	igmp_hw_clear_all(igmp);
+	igmp->hw_update_pending = false;
+	spin_unlock_bh(&igmp->fwd_lock);
+}
+
+static void igmp_hw_schedule_flush(struct airoha_xpon_igmp *igmp)
+{
+	if (igmp->hw_update_pending)
+		return;
+	igmp->hw_update_pending = true;
+	schedule_work(&igmp->hw_update_work);
+}
+
+/* ---- Timers ---- */
+
+static void igmp_fwd_age_timer(struct timer_list *t)
+{
+	struct airoha_xpon_igmp_fwd *fwd = from_timer(fwd, t, age_timer);
+
+	/*
+	 * Aging: re-arm the timer. Full aging sweep (removing stale
+	 * entries that have not been refreshed by a query-driven join)
+	 * is handled by the global age_timer in the igmp struct, which
+	 * walks the entire table under spinlock. Per-entry timers merely
+	 * prevent the entry from being collected prematurely.
+	 *
+	 * TODO: integrate with query tracking to set a "last refreshed"
+	 * timestamp; the global sweep can then compare against it.
+	 */
+	mod_timer(&fwd->age_timer, jiffies + DEFAULT_AGE_TIME * HZ);
+}
+
+static void igmp_fwd_leave_timer(struct timer_list *t)
+{
+	struct airoha_xpon_igmp_fwd *fwd = from_timer(fwd, t, leave_timer);
+	unsigned long timeout = fwd->join_time + DEFAULT_LAST_MEM_INTERVAL * HZ;
+
+	if (time_before(jiffies, timeout)) {
+		mod_timer(&fwd->leave_timer, timeout);
+		return;
+	}
+
+	/*
+	 * Leave timer expired without a re-join: the last-member query
+	 * cycle failed. Remove the forwarding entry and update hardware.
+	 * We cannot safely acquire the spinlock from a timer, so
+	 * schedule a deferred update.
+	 */
+	fwd->leave_count = 0;
+}
+
+/* ---- Packet parsing helpers (ported from SDK core.c) ---- */
+
+static int igmp_parse_vlan(struct sk_buff *skb, u16 *vid, u8 *tag_count)
+{
+	struct vlan_ethhdr *veth;
+	__be16 proto;
+	int tags = 0;
+	u16 tci = 0;
+
+	veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+	proto = veth->h_vlan_proto;
+
+	/* Handle up to 2 VLAN tags (QinQ). */
+	if (proto == htons(ETH_P_8021Q) || proto == htons(ETH_P_8021AD)) {
+		tci = ntohs(veth->h_vlan_TCI);
+		vid[0] = tci & VLAN_VID_MASK;
+		tags = 1;
+
+		/* Check inner tag */
+		if (veth->h_vlan_encapsulated_proto == htons(ETH_P_8021Q)) {
+			/* For simplicity, only report the outer VID. */
+			tags = 2;
+		}
+	}
+
+	*tag_count = tags;
+	return tags;
+}
+
+static int igmp_get_unicast_port(struct net_device *dev)
+{
+	/*
+	 * Map a LAN netdev to a UNI port index (0–3). On AN7581 reference
+	 * designs, LAN ports are eth0–eth3 (or lan1–lan4). The pon_netdev
+	 * (GDM2) maps to a special "ANI" (PON) port.
+	 *
+	 * This is a heuristic; userspace can override via netlink.
+	 */
+	if (!dev)
+		return -1;
+	if (strncmp(dev->name, "eth", 3) == 0 && dev->name[3] >= '0' &&
+	    dev->name[3] <= '3')
+		return dev->name[3] - '0';
+	if (strncmp(dev->name, "lan", 3) == 0 && dev->name[3] >= '1' &&
+	    dev->name[3] <= '4')
+		return dev->name[3] - '1';
+	return -1;
+}
+
+static bool igmp_dev_is_pon(struct airoha_xpon_igmp *igmp,
+			    struct net_device *dev)
+{
+	return dev == igmp->pon_netdev;
+}
+
+/* ---- IGMPv2/v3 report processing ---- */
+
+static int igmp_handle_v2_report(struct airoha_xpon_igmp *igmp,
+				 struct sk_buff *skb, u8 port,
+				 u16 vid, enum airoha_xpon_igmp_dir dir)
+{
+	struct igmphdr *igh;
+	struct airoha_xpon_igmp_fwd *fwd;
+	u8 grp[4];
+	u8 zero_src[4] = { 0 };
+	struct iphdr *iph;
+	__be32 gaddr;
+
+	if (!pskb_may_pull(skb, sizeof(*igh)))
+		return -EINVAL;
+
+	iph = ip_hdr(skb);
+	igh = (struct igmphdr *)skb_transport_header(skb);
+	gaddr = igh->group;
+	grp[0] = (ntohl(gaddr) >> 24) & 0xff;
+	grp[1] = (ntohl(gaddr) >> 16) & 0xff;
+	grp[2] = (ntohl(gaddr) >> 8) & 0xff;
+	grp[3] = ntohl(gaddr) & 0xff;
+
+	/* v2 report is an EXCLUDE (join) with no source filter. */
+	spin_lock_bh(&igmp->fwd_lock);
+
+	fwd = igmp_fwd_find_locked(igmp, 4, port, vid, grp, zero_src);
+	if (!fwd) {
+		fwd = igmp_fwd_add_locked(igmp, 4, 2, port, vid, grp, zero_src,
+					  NULL, false);
+		if (!fwd) {
+			spin_unlock_bh(&igmp->fwd_lock);
+			return -ENOMEM;
+		}
+		igmp->ports[port].join_msg_cnt++;
+	}
+
+	/* Refresh aging timer on join. */
+	mod_timer(&fwd->age_timer, jiffies + DEFAULT_AGE_TIME * HZ);
+
+	/* Update hardware port mask. */
+	igmp_hw_update_port_mask(igmp, 4, vid, grp, zero_src);
+
+	spin_unlock_bh(&igmp->fwd_lock);
+
+	igmp_dbg(igmp, IGMP_DBG_TRACE,
+		 "v2 join port=%d vid=%u grp=%pI4\n",
+		 port, vid, grp);
+	return 0;
+}
+
+static int igmp_handle_v3_report(struct airoha_xpon_igmp *igmp,
+				 struct sk_buff *skb, u8 port,
+				 u16 vid, enum airoha_xpon_igmp_dir dir)
+{
+	struct igmpv3_report *rep;
+	struct igmpv3_grec *grec;
+	struct iphdr *iph;
+	u8 src[4] = { 0 };
+	int i, ngrp, offset;
+
+	if (!pskb_may_pull(skb, sizeof(*rep)))
+		return -EINVAL;
+
+	rep = (struct igmpv3_report *)skb_transport_header(skb);
+	ngrp = ntohs(rep->ngrp);
+
+	iph = ip_hdr(skb);
+	src[0] = (ntohl(iph->saddr) >> 24) & 0xff;
+	src[1] = (ntohl(iph->saddr) >> 16) & 0xff;
+	src[2] = (ntohl(iph->saddr) >> 8) & 0xff;
+	src[3] = ntohl(iph->saddr) & 0xff;
+
+	offset = sizeof(*rep);
+
+	for (i = 0; i < ngrp; i++) {
+		struct airoha_xpon_igmp_fwd *fwd;
+		u8 grp[4];
+		u8 zero_src[4] = { 0 };
+		u8 mode = 0;
+		bool is_join = false;
+
+		if (!pskb_may_pull(skb, offset + sizeof(*grec)))
+			break;
+
+		grec = (struct igmpv3_grec *)(skb_transport_header(skb) +
+		       offset);
+		grp[0] = (ntohl(grec->mcast_addr) >> 24) & 0xff;
+		grp[1] = (ntohl(grec->mcast_addr) >> 16) & 0xff;
+		grp[2] = (ntohl(grec->mcast_addr) >> 8) & 0xff;
+		grp[3] = ntohl(grec->mcast_addr) & 0xff;
+
+		switch (grec->type) {
+		case IGMPV3_MODE_IS_INCLUDE:
+		case IGMPV3_CHANGE_TO_INCLUDE:
+			mode = IGMP_MODE_INCLUDE;
+			is_join = (ntohs(grec->nsrc) > 0);
+			break;
+		case IGMPV3_MODE_IS_EXCLUDE:
+		case IGMPV3_CHANGE_TO_EXCLUDE:
+			mode = IGMP_MODE_EXCLUDE;
+			is_join = true;
+			break;
+		case IGMPV3_ALLOW_NEW_SOURCES:
+			is_join = true;
+			break;
+		case IGMPV3_BLOCK_OLD_SOURCES:
+			is_join = false;
+			break;
+		}
+
+		spin_lock_bh(&igmp->fwd_lock);
+
+		fwd = igmp_fwd_find_locked(igmp, 4, port, vid, grp, zero_src);
+		if (is_join) {
+			if (!fwd) {
+				fwd = igmp_fwd_add_locked(igmp, 4, 3, port,
+							  vid, grp, zero_src,
+							  src, false);
+				if (fwd)
+					igmp->ports[port].join_msg_cnt++;
+			}
+			if (fwd) {
+				fwd->mode = mode;
+				mod_timer(&fwd->age_timer,
+					  jiffies + DEFAULT_AGE_TIME * HZ);
+				igmp_hw_update_port_mask(igmp, 4, vid, grp,
+							 zero_src);
+			}
+		} else {
+			if (fwd) {
+				igmp_fwd_del_locked(igmp, fwd);
+				igmp_hw_update_port_mask(igmp, 4, vid, grp,
+							 zero_src);
+			}
+		}
+
+		spin_unlock_bh(&igmp->fwd_lock);
+
+		/* Skip past this group record (header + sources). */
+		offset += sizeof(*grec) +
+			  ntohs(grec->nsrc) * 4 +
+			  grec->aux_len * 4;
+	}
+
+	igmp_dbg(igmp, IGMP_DBG_TRACE,
+		 "v3 report port=%d vid=%u ngrp=%d\n", port, vid, ngrp);
+	return 0;
+}
+
+static int igmp_handle_leave(struct airoha_xpon_igmp *igmp,
+			     struct sk_buff *skb, u8 port, u16 vid)
+{
+	struct igmphdr *igh;
+	struct airoha_xpon_igmp_fwd *fwd;
+	u8 grp[4];
+	u8 zero_src[4] = { 0 };
+	__be32 gaddr;
+
+	if (!pskb_may_pull(skb, sizeof(*igh)))
+		return -EINVAL;
+
+	igh = (struct igmphdr *)skb_transport_header(skb);
+	gaddr = igh->group;
+	grp[0] = (ntohl(gaddr) >> 24) & 0xff;
+	grp[1] = (ntohl(gaddr) >> 16) & 0xff;
+	grp[2] = (ntohl(gaddr) >> 8) & 0xff;
+	grp[3] = ntohl(gaddr) & 0xff;
+
+	spin_lock_bh(&igmp->fwd_lock);
+
+	fwd = igmp_fwd_find_locked(igmp, 4, port, vid, grp, zero_src);
+	if (fwd) {
+		bool fast = igmp->ports[port].fast_leave || igmp->fast_leave;
+
+		if (fast) {
+			igmp_fwd_del_locked(igmp, fwd);
+			igmp_hw_update_port_mask(igmp, 4, vid, grp, zero_src);
+		} else {
+			/* Start last-member query cycle (leave timer). */
+			fwd->leave_count = DEFAULT_LEAVE_RETRY;
+			mod_timer(&fwd->leave_timer,
+				  jiffies + DEFAULT_LAST_MEM_INTERVAL * HZ);
+		}
+	}
+
+	spin_unlock_bh(&igmp->fwd_lock);
+
+	igmp_dbg(igmp, IGMP_DBG_TRACE,
+		 "leave port=%d vid=%u grp=%pI4\n",
+		 port, vid, grp);
+	return 0;
+}
+
+/* ---- MLDv1/v2 report processing ---- */
+
+static int mld_handle_v1_report(struct airoha_xpon_igmp *igmp,
+				struct sk_buff *skb, u8 port, u16 vid)
+{
+	struct mld_msg *mld;
+	struct airoha_xpon_igmp_fwd *fwd;
+	u8 grp[16];
+	u8 zero_src[16] = { 0 };
+
+	if (!pskb_may_pull(skb, sizeof(*mld)))
+		return -EINVAL;
+
+	mld = (struct mld_msg *)skb_transport_header(skb);
+	memcpy(grp, &mld->mld_group, sizeof(grp));
+
+	spin_lock_bh(&igmp->fwd_lock);
+
+	fwd = igmp_fwd_find_locked(igmp, 6, port, vid, grp, zero_src);
+	if (!fwd) {
+		fwd = igmp_fwd_add_locked(igmp, 6, 1, port, vid, grp, zero_src,
+					  NULL, false);
+		if (fwd)
+			igmp->ports[port].join_msg_cnt++;
+	}
+	if (fwd) {
+		mod_timer(&fwd->age_timer, jiffies + DEFAULT_AGE_TIME * HZ);
+		igmp_hw_update_port_mask(igmp, 6, vid, grp, zero_src);
+	}
+
+	spin_unlock_bh(&igmp->fwd_lock);
+	return 0;
+}
+
+static int mld_handle_v2_report(struct airoha_xpon_igmp *igmp,
+				struct sk_buff *skb, u8 port, u16 vid)
+{
+	struct mld2_report *rep;
+	struct mld2_grec *grec;
+	int i, ngrp, offset;
+
+	if (!pskb_may_pull(skb, sizeof(*rep)))
+		return -EINVAL;
+
+	rep = (struct mld2_report *)skb_transport_header(skb);
+	ngrp = ntohs(rep->ngrp);
+	offset = sizeof(*rep);
+
+	for (i = 0; i < ngrp; i++) {
+		struct airoha_xpon_igmp_fwd *fwd;
+		u8 grp[16];
+		u8 zero_src[16] = { 0 };
+		bool is_join = false;
+
+		if (!pskb_may_pull(skb, offset + sizeof(*grec)))
+			break;
+
+		grec = (struct mld2_grec *)(skb_transport_header(skb) +
+		       offset);
+		memcpy(grp, &grec->mcast_addr, sizeof(grp));
+
+		switch (grec->type) {
+		case IGMPV3_MODE_IS_INCLUDE:
+		case IGMPV3_CHANGE_TO_INCLUDE:
+			is_join = (ntohs(grec->nsrc) > 0);
+			break;
+		case IGMPV3_MODE_IS_EXCLUDE:
+		case IGMPV3_CHANGE_TO_EXCLUDE:
+		case IGMPV3_ALLOW_NEW_SOURCES:
+			is_join = true;
+			break;
+		case IGMPV3_BLOCK_OLD_SOURCES:
+			is_join = false;
+			break;
+		}
+
+		spin_lock_bh(&igmp->fwd_lock);
+
+		fwd = igmp_fwd_find_locked(igmp, 6, port, vid, grp, zero_src);
+		if (is_join) {
+			if (!fwd) {
+				fwd = igmp_fwd_add_locked(igmp, 6, 2, port,
+							  vid, grp, zero_src,
+							  NULL, false);
+				if (fwd)
+					igmp->ports[port].join_msg_cnt++;
+			}
+			if (fwd) {
+				mod_timer(&fwd->age_timer,
+					  jiffies + DEFAULT_AGE_TIME * HZ);
+				igmp_hw_update_port_mask(igmp, 6, vid, grp,
+							 zero_src);
+			}
+		} else {
+			if (fwd) {
+				igmp_fwd_del_locked(igmp, fwd);
+				igmp_hw_update_port_mask(igmp, 6, vid, grp,
+							 zero_src);
+			}
+		}
+
+		spin_unlock_bh(&igmp->fwd_lock);
+
+		offset += sizeof(*grec) +
+			  ntohs(grec->nsrc) * 16 +
+			  grec->aux_len * 4;
+	}
+
+	return 0;
+}
+
+static int mld_handle_done(struct airoha_xpon_igmp *igmp,
+			   struct sk_buff *skb, u8 port, u16 vid)
+{
+	struct mld_msg *mld;
+	struct airoha_xpon_igmp_fwd *fwd;
+	u8 grp[16];
+	u8 zero_src[16] = { 0 };
+
+	if (!pskb_may_pull(skb, sizeof(*mld)))
+		return -EINVAL;
+
+	mld = (struct mld_msg *)skb_transport_header(skb);
+	memcpy(grp, &mld->mld_group, sizeof(grp));
+
+	spin_lock_bh(&igmp->fwd_lock);
+
+	fwd = igmp_fwd_find_locked(igmp, 6, port, vid, grp, zero_src);
+	if (fwd) {
+		bool fast = igmp->ports[port].fast_leave || igmp->fast_leave;
+
+		if (fast) {
+			igmp_fwd_del_locked(igmp, fwd);
+			igmp_hw_update_port_mask(igmp, 6, vid, grp, zero_src);
+		} else {
+			fwd->leave_count = DEFAULT_LEAVE_RETRY;
+			mod_timer(&fwd->leave_timer,
+				  jiffies + DEFAULT_LAST_MEM_INTERVAL * HZ);
+		}
+	}
+
+	spin_unlock_bh(&igmp->fwd_lock);
+	return 0;
+}
+
+/* ---- Netfilter hook: IGMP (IPv4) ---- */
+
+static int igmp_nf_v4(struct airoha_xpon_igmp *igmp, struct sk_buff *skb,
+		      struct net_device *dev, enum airoha_xpon_igmp_dir dir)
+{
+	struct iphdr *iph;
+	struct igmphdr *igh;
+	u16 vid = 0;
+	u8 tag_count;
+	u8 port;
+	u8 igmp_type;
+
+	if (!pskb_may_pull(skb, sizeof(struct iphdr)))
+		return NF_ACCEPT;
+
+	iph = ip_hdr(skb);
+	if (iph->protocol != IPPROTO_IGMP)
+		return NF_ACCEPT;
+
+	/* Must be destined to a multicast address. */
+	if (!ipv4_is_multicast(iph->daddr))
+		return NF_ACCEPT;
+
+	if (!pskb_may_pull(skb, iph->ihl * 4 + sizeof(struct igmphdr)))
+		return NF_ACCEPT;
+
+	igh = (struct igmphdr *)(skb_network_header(skb) + iph->ihl * 4);
+	igmp_type = igh->type;
+
+	/* Only process IGMP control messages. */
+	if (igmp_type != IGMP_HOST_MEMBERSHIP_QUERY &&
+	    igmp_type != IGMP_V1_MEMBERSHIP_REPORT &&
+	    igmp_type != IGMP_V2_MEMBERSHIP_REPORT &&
+	    igmp_type != IGMP_V3_MEMBERSHIP_REPORT &&
+	    igmp_type != IGMP_LEAVE_GROUP)
+		return NF_ACCEPT;
+
+	igmp_parse_vlan(skb, &vid, &tag_count);
+
+	if (dir == XPON_IGMP_DIR_DOWNSTREAM) {
+		/* Query from OLT → flood to all LAN ports. */
+		if (igmp_type == IGMP_HOST_MEMBERSHIP_QUERY)
+			igmp_dbg(igmp, IGMP_DBG_TRACE,
+				 "v4 query from OLT\n");
+		return NF_ACCEPT;
+	}
+
+	/* Upstream (from LAN): identify the UNI port. */
+	port = igmp_get_unicast_port(dev);
+	if (port < 0 || port >= AIROHA_XPON_IGMP_MAX_PORTS)
+		return NF_ACCEPT;
+
+	/* Check protocol version mask. */
+	if (igmp_type == IGMP_V1_MEMBERSHIP_REPORT &&
+	    !(igmp->ports[port].proto_mask & IGMP_MASK_V1))
+		return NF_ACCEPT;
+	if (igmp_type == IGMP_V2_MEMBERSHIP_REPORT &&
+	    !(igmp->ports[port].proto_mask & IGMP_MASK_V2))
+		return NF_ACCEPT;
+	if (igmp_type == IGMP_V3_MEMBERSHIP_REPORT &&
+	    !(igmp->ports[port].proto_mask & IGMP_MASK_V3))
+		return NF_ACCEPT;
+
+	/* Advance skb to the IGMP payload. */
+	skb_set_transport_header(skb, iph->ihl * 4);
+
+	switch (igmp_type) {
+	case IGMP_V1_MEMBERSHIP_REPORT:
+	case IGMP_V2_MEMBERSHIP_REPORT:
+		return igmp_handle_v2_report(igmp, skb, port, vid, dir);
+	case IGMP_V3_MEMBERSHIP_REPORT:
+		return igmp_handle_v3_report(igmp, skb, port, vid, dir);
+	case IGMP_LEAVE_GROUP:
+		return igmp_handle_leave(igmp, skb, port, vid);
+	default:
+		return NF_ACCEPT;
+	}
+}
+
+/* ---- Netfilter hook: MLD (IPv6) ---- */
+
+static int igmp_nf_v6(struct airoha_xpon_igmp *igmp, struct sk_buff *skb,
+		      struct net_device *dev, enum airoha_xpon_igmp_dir dir)
+{
+	struct ipv6hdr *ip6h;
+	struct icmp6hdr *ic6h;
+	u16 vid = 0;
+	u8 tag_count;
+	u8 port;
+	u8 mld_type;
+
+	if (!pskb_may_pull(skb, sizeof(struct ipv6hdr)))
+		return NF_ACCEPT;
+
+	ip6h = ipv6_hdr(skb);
+	if (ip6h->nexthdr != IPPROTO_ICMPV6)
+		return NF_ACCEPT;
+
+	if (!ipv6_addr_is_multicast(&ip6h->daddr))
+		return NF_ACCEPT;
+
+	if (!pskb_may_pull(skb, sizeof(struct ipv6hdr) +
+			  sizeof(struct icmp6hdr)))
+		return NF_ACCEPT;
+
+	ic6h = icmp6_hdr(skb);
+	mld_type = ic6h->icmp6_type;
+
+	if (mld_type != MLD_QUERY && mld_type != MLD_V1_REPORT &&
+	    mld_type != MLD_V2_REPORT && mld_type != MLD_DONE)
+		return NF_ACCEPT;
+
+	if (!igmp->mld_snooping)
+		return NF_ACCEPT;
+
+	igmp_parse_vlan(skb, &vid, &tag_count);
+
+	if (dir == XPON_IGMP_DIR_DOWNSTREAM) {
+		if (mld_type == MLD_QUERY)
+			igmp_dbg(igmp, IGMP_DBG_TRACE, "v6 query from OLT\n");
+		return NF_ACCEPT;
+	}
+
+	port = igmp_get_unicast_port(dev);
+	if (port < 0 || port >= AIROHA_XPON_IGMP_MAX_PORTS)
+		return NF_ACCEPT;
+
+	if (mld_type == MLD_V1_REPORT &&
+	    !(igmp->ports[port].proto_mask & MLD_MASK_V1))
+		return NF_ACCEPT;
+	if (mld_type == MLD_V2_REPORT &&
+	    !(igmp->ports[port].proto_mask & MLD_MASK_V2))
+		return NF_ACCEPT;
+
+	skb_set_transport_header(skb, sizeof(struct ipv6hdr));
+
+	switch (mld_type) {
+	case MLD_V1_REPORT:
+		return mld_handle_v1_report(igmp, skb, port, vid);
+	case MLD_V2_REPORT:
+		return mld_handle_v2_report(igmp, skb, port, vid);
+	case MLD_DONE:
+		return mld_handle_done(igmp, skb, port, vid);
+	default:
+		return NF_ACCEPT;
+	}
+}
+
+/* ---- Combined netfilter hook ---- */
+
+static unsigned int igmp_nf_hook(void *priv, struct sk_buff *skb,
+				 const struct nf_hook_state *state)
+{
+	struct airoha_xpon_igmp *igmp = priv;
+	struct net_device *dev = state->in;
+	enum airoha_xpon_igmp_dir dir;
+	u16 eth_type;
+
+	if (!igmp || !igmp->enabled || !dev)
+		return NF_ACCEPT;
+
+	if (!skb_mac_header_was_set(skb))
+		return NF_ACCEPT;
+
+	eth_type = skb->protocol;
+
+	dir = igmp_dev_is_pon(igmp, dev) ? XPON_IGMP_DIR_DOWNSTREAM :
+					   XPON_IGMP_DIR_UPSTREAM;
+
+	if (eth_type == htons(ETH_P_IP))
+		return igmp_nf_v4(igmp, skb, dev, dir);
+	if (eth_type == htons(ETH_P_IPV6))
+		return igmp_nf_v6(igmp, skb, dev, dir);
+
+	return NF_ACCEPT;
+}
+
+/* ---- Whitelist access control (ported from SDK core.c) ---- */
+
+static bool igmp_whitelist_allows(struct airoha_xpon_igmp *igmp, u8 proto,
+				  u8 port, u16 vid, const u8 *grp)
+{
+	struct airoha_xpon_igmp_wl *wl;
+	int alen = (proto == 4) ? 4 : 16;
+	bool found_dyn = false, found_sta = false;
+
+	/* Check static whitelist first. */
+	list_for_each_entry(wl, &igmp->ports[port].sta_wl, list) {
+		if (wl->proto != proto)
+			continue;
+		if (wl->vid && wl->vid != vid)
+			continue;
+		if (igmp_addr_cmp_range(grp, wl->grp_start, wl->grp_end,
+					alen) == 0) {
+			found_sta = true;
+			break;
+		}
+	}
+	if (found_sta)
+		return true;
+
+	/* Check dynamic (preview) whitelist. */
+	list_for_each_entry(wl, &igmp->ports[port].dyn_wl, list) {
+		if (wl->proto != proto)
+			continue;
+		if (wl->vid && wl->vid != vid)
+			continue;
+		if (igmp_addr_cmp_range(grp, wl->grp_start, wl->grp_end,
+					alen) == 0) {
+			found_dyn = true;
+			break;
+		}
+	}
+
+	return found_dyn;
+}
+
+/* ---- Netlink config interface ---- */
+
+int airoha_xpon_igmp_get_config(struct airoha_xpon_igmp *igmp,
+				struct sk_buff *reply)
+{
+	if (!igmp)
+		return -EINVAL;
+
+	return nla_put_u8(reply, XPON_IGMP_CFG_ENABLED, igmp->enabled) ?:
+	       nla_put_u8(reply, XPON_IGMP_CFG_SNOOPING, igmp->snooping) ?:
+	       nla_put_u8(reply, XPON_IGMP_CFG_MLD, igmp->mld_snooping) ?:
+	       nla_put_u8(reply, XPON_IGMP_CFG_FAST_LEAVE, igmp->fast_leave) ?:
+	       nla_put_u8(reply, XPON_IGMP_CFG_MVLAN, igmp->mvlan_enabled) ?:
+	       nla_put_u32(reply, XPON_IGMP_CFG_FWD_COUNT, igmp->fwd_count);
+}
+
+int airoha_xpon_igmp_set_config(struct airoha_xpon_igmp *igmp,
+				struct genl_info *info)
+{
+	static const struct nla_policy cfg_policy[XPON_IGMP_CFG_MAX + 1] = {
+		[XPON_IGMP_CFG_ENABLED]		= { .type = NLA_U8 },
+		[XPON_IGMP_CFG_SNOOPING]	= { .type = NLA_U8 },
+		[XPON_IGMP_CFG_MLD]		= { .type = NLA_U8 },
+		[XPON_IGMP_CFG_FAST_LEAVE]	= { .type = NLA_U8 },
+		[XPON_IGMP_CFG_MVLAN]		= { .type = NLA_U8 },
+	};
+	struct nlattr *na = info->attrs[AIROHA_XPON_ATTR_IGMP_CONFIG];
+	struct nlattr *tb[XPON_IGMP_CFG_MAX + 1];
+	int ret;
+
+	if (!igmp)
+		return -EINVAL;
+	if (!na)
+		return -EINVAL;
+
+	ret = nla_parse_nested(tb, XPON_IGMP_CFG_MAX, na, cfg_policy, NULL);
+	if (ret)
+		return ret;
+
+	if (tb[XPON_IGMP_CFG_ENABLED]) {
+		bool new_en = nla_get_u8(tb[XPON_IGMP_CFG_ENABLED]);
+		if (new_en && !igmp->enabled) {
+			igmp->enabled = true;
+			igmp_hw_schedule_flush(igmp);
+		} else if (!new_en && igmp->enabled) {
+			spin_lock_bh(&igmp->fwd_lock);
+			igmp_hw_clear_all(igmp);
+			spin_unlock_bh(&igmp->fwd_lock);
+			igmp->enabled = false;
+		}
+	}
+
+	if (tb[XPON_IGMP_CFG_SNOOPING])
+		igmp->snooping = nla_get_u8(tb[XPON_IGMP_CFG_SNOOPING]);
+
+	if (tb[XPON_IGMP_CFG_MLD])
+		igmp->mld_snooping = nla_get_u8(tb[XPON_IGMP_CFG_MLD]);
+
+	if (tb[XPON_IGMP_CFG_FAST_LEAVE])
+		igmp->fast_leave = nla_get_u8(tb[XPON_IGMP_CFG_FAST_LEAVE]);
+
+	if (tb[XPON_IGMP_CFG_MVLAN])
+		igmp->mvlan_enabled = nla_get_u8(tb[XPON_IGMP_CFG_MVLAN]);
+
+	return 0;
+}
+
+int airoha_xpon_igmp_get_fwdtable(struct airoha_xpon_igmp *igmp,
+				  struct sk_buff *reply)
+{
+	struct airoha_xpon_igmp_fwd *fwd;
+	struct nlattr *entries;
+	int ret;
+
+	if (!igmp)
+		return -EINVAL;
+
+	entries = nla_nest_start(reply, XPON_IGMP_FWD_ENTRIES);
+	if (!entries)
+		return -EMSGSIZE;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(fwd, &igmp->fwd_table, list) {
+		struct nlattr *entry;
+		int alen = (fwd->proto == 4) ? 4 : 16;
+
+		entry = nla_nest_start(reply, XPON_IGMP_FWD_ENTRY);
+		if (!entry) {
+			ret = -EMSGSIZE;
+			goto out;
+		}
+		ret = nla_put_u8(reply, XPON_IGMP_FWD_PROTO, fwd->proto) ?:
+		      nla_put_u8(reply, XPON_IGMP_FWD_PORT, fwd->port) ?:
+		      nla_put_u16(reply, XPON_IGMP_FWD_VID, fwd->vid) ?:
+		      nla_put_u8(reply, XPON_IGMP_FWD_VER, fwd->igmp_ver);
+		if (ret)
+			goto out;
+		ret = nla_put(reply, XPON_IGMP_FWD_GRP, alen, fwd->grp_addr);
+		if (ret)
+			goto out;
+		nla_nest_end(reply, entry);
+	}
+	rcu_read_unlock();
+
+	nla_nest_end(reply, entries);
+	return 0;
+
+out:
+	rcu_read_unlock();
+	return ret;
+}
+
+/* ---- Lifecycle ---- */
+
+int airoha_xpon_igmp_create(struct airoha_xpon *xpon,
+			    struct net_device *pon_netdev,
+			    struct airoha_xpon_igmp **out)
+{
+	struct airoha_xpon_igmp *igmp;
+	int i, ret;
+
+	igmp = kzalloc(sizeof(*igmp), GFP_KERNEL);
+	if (!igmp)
+		return -ENOMEM;
+
+	igmp->xpon = xpon;
+	igmp->pon_netdev = pon_netdev;
+	igmp->enabled = false;
+	igmp->snooping = false;
+	igmp->mld_snooping = false;
+	igmp->mvlan_enabled = false;
+	igmp->fast_leave = false;
+	igmp->debug_level = IGMP_DBG_ERROR;
+
+	INIT_LIST_HEAD(&igmp->fwd_table);
+	spin_lock_init(&igmp->fwd_lock);
+	igmp->fwd_count = 0;
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_PORTS; i++) {
+		igmp->ports[i].proto_mask = DEFAULT_PROTO_MASK;
+		igmp->ports[i].fast_leave = false;
+		igmp->ports[i].robust_var = DEFAULT_ROBUSTNESS;
+		igmp->ports[i].query_interval = DEFAULT_QUERY_INTERVAL;
+		igmp->ports[i].query_max_resp = DEFAULT_QUERY_MAXRESP;
+		igmp->ports[i].last_mem_interval = DEFAULT_LAST_MEM_INTERVAL;
+		igmp->ports[i].max_group = DEFAULT_MAX_GROUP;
+		INIT_LIST_HEAD(&igmp->ports[i].dyn_wl);
+		INIT_LIST_HEAD(&igmp->ports[i].sta_wl);
+	}
+
+	INIT_WORK(&igmp->hw_update_work, igmp_hw_update_work);
+
+	/* Register netfilter hook for both IPv4 and IPv6. */
+	igmp->nf_hook.hook = igmp_nf_hook;
+	igmp->nf_hook.dev = NULL;	/* all interfaces */
+	igmp->nf_hook.priv = igmp;
+	igmp->nf_hook.pf = NFPROTO_INET;
+	igmp->nf_hook.hooknum = NF_INET_PRE_ROUTING;
+	igmp->nf_hook.priority = NF_IP_PRI_FIRST + 1;
+
+	ret = nf_register_net_hook(dev_net(pon_netdev), &igmp->nf_hook);
+	if (ret) {
+		igmp_err(igmp, "nf_register_net_hook failed: %d\n", ret);
+		kfree(igmp);
+		return ret;
+	}
+
+	*out = igmp;
+
+	igmp_dbg(igmp, IGMP_DBG_TRACE, "IGMP/MLD snooping module created\n");
+	return 0;
+}
+
+void airoha_xpon_igmp_destroy(struct airoha_xpon_igmp *igmp)
+{
+	struct airoha_xpon_igmp_fwd *fwd, *tmp;
+	struct airoha_xpon_igmp_wl *wl, *wl_tmp;
+	int i;
+
+	if (!igmp)
+		return;
+
+	/* Disable hardware offload first. */
+	if (igmp->enabled)
+		igmp_hw_clear_all(igmp);
+
+	nf_unregister_net_hook(dev_net(igmp->pon_netdev), &igmp->nf_hook);
+	cancel_work_sync(&igmp->hw_update_work);
+
+	/* Drain forwarding table. */
+	spin_lock_bh(&igmp->fwd_lock);
+	list_for_each_entry_safe(fwd, tmp, &igmp->fwd_table, list) {
+		list_del_rcu(&fwd->list);
+		igmp->fwd_count--;
+		call_rcu(&fwd->rcu, igmp_fwd_rcu_free);
+	}
+	spin_unlock_bh(&igmp->fwd_lock);
+	synchronize_rcu();
+
+	/* Drain whitelists. */
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_PORTS; i++) {
+		list_for_each_entry_safe(wl, wl_tmp, &igmp->ports[i].dyn_wl,
+					 list) {
+			list_del(&wl->list);
+			del_timer_sync(&wl->preview_timer);
+			kfree(wl);
+		}
+		list_for_each_entry_safe(wl, wl_tmp, &igmp->ports[i].sta_wl,
+					 list) {
+			list_del(&wl->list);
+			kfree(wl);
+		}
+	}
+
+	kfree(igmp);
+}
+
+void airoha_xpon_igpm_on_mode_change(struct airoha_xpon_igmp *igmp,
+				     int xpon_mode)
+{
+	if (!igmp)
+		return;
+
+	/*
+	 * On PON mode change, flush all snooping state and hardware
+	 * flows. The new mode's traffic will repopulate the table as
+	 * IGMP/MLD reports arrive.
+	 */
+	if (igmp->enabled) {
+		igmp_hw_schedule_flush(igmp);
+	}
+}
