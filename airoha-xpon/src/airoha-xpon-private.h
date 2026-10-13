@@ -142,13 +142,6 @@ struct airoha_xpon_identity {
 	bool serial_configured;
 	/* false selects the G.987.3 default of 36 zero bytes. */
 	bool registration_id_configured;
-	/*
-	 * GPON PLoam password (G.984.3 Password message carries ten bytes).
-	 * XG-PON has no equivalent: it authenticates with the registration ID.
-	 */
-	u8 password[10];
-	u8 password_len;
-	bool password_configured;
 };
 
 enum airoha_xpon_mib_index {

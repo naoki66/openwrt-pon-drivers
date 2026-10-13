@@ -640,16 +640,16 @@ static int airoha_xpon_gpon_send_password(struct airoha_xpon *xpon)
 	int ret = 0;
 
 	/*
-	 * PLOAM_RAW_Password_T carries ten password bytes. An unconfigured
-	 * password reports zeros, which is what an OLT expects when the line
-	 * authenticates by serial number or LOID over OMCI instead.
+	 * The G.984.3 Password message carries the same credential the XG-PON
+	 * path sends in its Registration message, so it reads the same
+	 * identity field. Only ten bytes fit here, and an unset
+	 * Registration-ID stays all zeros exactly as G.987.3 represents it.
 	 */
 	message[0] = xpon->onu_id;
 	message[1] = AIROHA_GPON_PLOAMU_PASSWORD;
-	if (identity->password_configured)
-		memcpy(message + 2, identity->password,
-		       min_t(u8, identity->password_len,
-		             AIROHA_GPON_PASSWD_LEN));
+	memcpy(message + 2, identity->registration_id,
+	       min_t(size_t, sizeof(identity->registration_id),
+	             AIROHA_GPON_PASSWD_LEN));
 	for (repeat = 0; repeat < AIROHA_GPON_PASSWD_REPEAT && !ret; repeat++)
 		ret = airoha_xpon_gpon_send_ploamu(xpon, message);
 

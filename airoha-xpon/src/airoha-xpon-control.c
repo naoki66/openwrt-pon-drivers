@@ -81,57 +81,6 @@ static ssize_t serial_number_store(struct device *dev,
 static DEVICE_ATTR(serial_number, 0600, serial_number_show,
                    serial_number_store);
 
-/*
- * GPON PLoam password. The OLT asks for it with Request_Password and the ONU
- * answers with the ten-byte Password message, so the value is stored verbatim
- * as bytes (a LOID-style ASCII credential fits unchanged).
- */
-static ssize_t password_show(struct device *dev, struct device_attribute *attr,
-                             char *buf)
-{
-	struct airoha_xpon *xpon = dev_get_drvdata(dev);
-	struct airoha_xpon_identity pending;
-	u8 len;
-
-	mutex_lock(&xpon->state_lock);
-	pending = xpon->identity.pending_identity;
-	mutex_unlock(&xpon->state_lock);
-
-	if (!pending.password_configured)
-		return sysfs_emit(buf, "none\n");
-	len = min_t(u8, pending.password_len, sizeof(pending.password));
-	return sysfs_emit(buf, "%*phN\n", len, pending.password);
-}
-
-static ssize_t password_store(struct device *dev, struct device_attribute *attr,
-                              const char *buf, size_t count)
-{
-	struct airoha_xpon *xpon = dev_get_drvdata(dev);
-	struct airoha_xpon_identity next;
-	size_t len = airoha_xpon_trimmed_length(buf, count);
-
-	mutex_lock(&xpon->state_lock);
-	next = xpon->identity.pending_identity;
-	if (sysfs_streq(buf, "none")) {
-		memset(next.password, 0, sizeof(next.password));
-		next.password_len = 0;
-		next.password_configured = false;
-	} else if (len > sizeof(next.password)) {
-		mutex_unlock(&xpon->state_lock);
-		return -EINVAL;
-	} else {
-		memset(next.password, 0, sizeof(next.password));
-		memcpy(next.password, buf, len);
-		next.password_len = len;
-		next.password_configured = true;
-	}
-	xpon->identity.pending_identity = next;
-	mutex_unlock(&xpon->state_lock);
-
-	return count;
-}
-static DEVICE_ATTR(password, 0600, password_show, password_store);
-
 static ssize_t registration_id_show(struct device *dev,
                                     struct device_attribute *attr, char *buf)
 {
@@ -390,7 +339,6 @@ static struct attribute *airoha_xpon_attrs[] = {
 	&dev_attr_serial_number.attr,
 	&dev_attr_active_serial_number.attr,
 	&dev_attr_registration_id.attr,
-	&dev_attr_password.attr,
 	&dev_attr_omci_msk.attr,
 	&dev_attr_data_path.attr,
 	&dev_attr_service_ready.attr,
