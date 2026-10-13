@@ -633,18 +633,23 @@ static int airoha_xpon_gpon_send_encryption_key(struct airoha_xpon *xpon,
 
 static int airoha_xpon_gpon_send_password(struct airoha_xpon *xpon)
 {
+	const struct airoha_xpon_identity *identity =
+		&xpon->identity.active_identity;
 	u8 message[AIROHA_GPON_PLOAMU_BYTES] = {};
 	unsigned int repeat;
 	int ret = 0;
 
 	/*
-	 * PLOAM_RAW_Password_T carries ten password bytes. The kernel identity
-	 * has no password attribute yet, so an unprovisioned ONU reports zeros
-	 * exactly as the vendor does when no password is configured.
-	 * 待真机验证: LOID/口令认证还需要把用户态 identity 的 password 接进来。
+	 * PLOAM_RAW_Password_T carries ten password bytes. An unconfigured
+	 * password reports zeros, which is what an OLT expects when the line
+	 * authenticates by serial number or LOID over OMCI instead.
 	 */
 	message[0] = xpon->onu_id;
 	message[1] = AIROHA_GPON_PLOAMU_PASSWORD;
+	if (identity->password_configured)
+		memcpy(message + 2, identity->password,
+		       min_t(u8, identity->password_len,
+		             AIROHA_GPON_PASSWD_LEN));
 	for (repeat = 0; repeat < AIROHA_GPON_PASSWD_REPEAT && !ret; repeat++)
 		ret = airoha_xpon_gpon_send_ploamu(xpon, message);
 
