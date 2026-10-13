@@ -420,7 +420,7 @@ static int airoha_xpon_xgpon_start_control(struct airoha_xpon *xpon)
 	if (READ_ONCE(xpon->stopping))
 		return -ESHUTDOWN;
 
-	/* Release MAC reset after XGTC synchronization, before O2_3. */
+	/* Release MAC reset after XGTC synchronization, before O2. */
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_ENABLE, 0);
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_SW_RST,
 	                         AIROHA_XGPON_MAC_RESET_RELEASED,
@@ -456,7 +456,7 @@ static int airoha_xpon_xgpon_start_control(struct airoha_xpon *xpon)
 	xpon->crypto.key_exchange_error_count = 0;
 	airoha_xpon_clear_assignment(xpon);
 	airoha_xpon_clear_tconts(xpon);
-	airoha_xpon_set_onu_state(xpon, AIROHA_XGPON_O2_3);
+	airoha_xpon_set_onu_state(xpon, AIROHA_XGPON_O2);
 
 	/* Clear bootloader state before enabling activation interrupts. */
 	airoha_xpon_drain_ploamd(xpon);
@@ -473,7 +473,7 @@ static int airoha_xpon_xgpon_start_control(struct airoha_xpon *xpon)
 
 	dev_info(
 		xpon->dev,
-		"XGTC in sync; MAC entered O2_3, SN=%s, BEN/upstream TX remains disabled\n",
+		"XGTC in sync; MAC entered O2, SN=%s, BEN/upstream TX remains disabled\n",
 		xpon->identity.active_identity.serial_configured ?
 			"configured" :
 			"missing");

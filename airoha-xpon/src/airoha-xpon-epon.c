@@ -300,7 +300,7 @@ void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m)
 	           "discovery_control: 0x%08x\n"
 	           "llid0_status: 0x%08x\n"
 	           "sync_time: 0x%04x\n"
-	           "olt_discovery_info: 0x%08x (match=%u mis=%u)\n"
+	           "olt_discovery_info: 0x%08x (match=%lu mis=%lu)\n"
 	           "u10g_rpt_qsizeadj: 0x%08x\n"
 	           "tx_cal_cnst2: 0x%08x\n"
 	           "tx_cal_cnst3: 0x%08x\n"

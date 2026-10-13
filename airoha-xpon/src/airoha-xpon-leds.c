@@ -149,7 +149,7 @@ void airoha_xpon_leds_update(struct airoha_xpon *xpon)
 			registration = AIROHA_XPON_LED_SLOW_BLINK;
 			break;
 		case AIROHA_XGPON_O1:
-		case AIROHA_XGPON_O2_3:
+		case AIROHA_XGPON_O2:
 		default:
 			registration = AIROHA_XPON_LED_FAST_BLINK;
 			break;

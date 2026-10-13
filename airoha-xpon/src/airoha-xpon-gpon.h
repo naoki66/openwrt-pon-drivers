@@ -14,6 +14,7 @@
 #include <linux/interrupt.h>
 #include <linux/types.h>
 
+#include "airoha-xpon-private.h"
 #include "airoha-xpon-netlink.h"
 
 struct airoha_xpon;
@@ -39,7 +40,7 @@ void airoha_xpon_gpon_mask_irqs(struct airoha_xpon *xpon);
 bool airoha_xpon_gpon_los(struct airoha_xpon *xpon);
 bool airoha_xpon_gpon_pcs_synced(struct airoha_xpon *xpon);
 void airoha_xpon_gpon_set_state(struct airoha_xpon *xpon,
-                                enum airoha_gpon_onu_state state);
+                                enum airoha_xgpon_onu_state state);
 void airoha_xpon_gpon_update_omci_link(struct airoha_xpon *xpon);
 int airoha_xpon_gpon_replace_flows(struct airoha_xpon *xpon, u16 alloc_id,
                                    u16 gem_id);
@@ -50,4 +51,5 @@ irqreturn_t airoha_xpon_gpon_irq(struct airoha_xpon *xpon);
 irqreturn_t airoha_xpon_gpon_phy_irq(struct airoha_xpon *xpon);
 void airoha_xpon_gpon_debug_pcs(struct airoha_xpon *xpon, struct seq_file *m);
 void airoha_xpon_gpon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m);
+unsigned int airoha_xpon_gpon_drain_ploamd(struct airoha_xpon *xpon);
 #endif

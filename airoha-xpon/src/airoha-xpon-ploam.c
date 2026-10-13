@@ -41,7 +41,7 @@ int airoha_xpon_try_arm_upstream(struct airoha_xpon *xpon)
 	    !xpon->identity.active_identity.serial_configured ||
 	    !READ_ONCE(xpon->burst_profile_programmed))
 		return 0;
-	if (xpon->onu_state != AIROHA_XGPON_O2_3 &&
+	if (xpon->onu_state != AIROHA_XGPON_O2 &&
 	    xpon->onu_state != AIROHA_XGPON_O4 &&
 	    xpon->onu_state != AIROHA_XGPON_O5)
 		return 0;
@@ -602,7 +602,7 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 	pon_tag1 = airoha_xpon_bytes_to_u32(message + 25);
 	airoha_xgpon_write(xpon, AIROHA_XGPON_PON_TAG_0, pon_tag0);
 	airoha_xgpon_write(xpon, AIROHA_XGPON_PON_TAG_1, pon_tag1);
-	if (xpon->onu_state == AIROHA_XGPON_O2_3 &&
+	if (xpon->onu_state == AIROHA_XGPON_O2 &&
 	    (!xpon->crypto.activation_keys_programmed ||
 	     xpon->crypto.activation_pon_tag0 != pon_tag0 ||
 	     xpon->crypto.activation_pon_tag1 != pon_tag1)) {
@@ -926,7 +926,7 @@ static int airoha_xpon_accept_assign_onu_id(struct airoha_xpon *xpon,
 	if (xpon->onu_state == AIROHA_XGPON_O4 ||
 	    xpon->onu_state == AIROHA_XGPON_O5)
 		return xpon->onu_id == onu_id ? 0 : -EINVAL;
-	if (xpon->onu_state != AIROHA_XGPON_O2_3)
+	if (xpon->onu_state != AIROHA_XGPON_O2)
 		return -EINVAL;
 
 	/* The unicast GEM follows publication of ONU_ID.valid. */

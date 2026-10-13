@@ -38,35 +38,26 @@ static const char *airoha_xpon_lifecycle_name(enum airoha_xpon_lifecycle state)
 }
 
 static const char *
-airoha_xgpon_onu_state_name(enum airoha_xpon_mode mode,
-                            enum airoha_xgpon_onu_state state)
+airoha_xgpon_onu_state_name(enum airoha_xgpon_onu_state state)
 {
 	/*
-	 * GPON keeps O2 and O3 separate and adds O6; the XG-PON MAC merges the
-	 * serial-number and ranging states into one O2_3 value.
+	 * ONU states O1..O7 are shared between GPON (G.984.3) and XG-PON
+	 * (G.987.2); O3 (serial-number) and O6 (pop-up) are exercised under
+	 * GPON only, but the numbering is identical.
 	 */
-	if (mode == AIROHA_XPON_MODE_GPON) {
-		switch (state) {
-		case AIROHA_XGPON_O2_3:
-			return "O2";
-		case AIROHA_XGPON_O3:
-			return "O3";
-		case AIROHA_XGPON_O6:
-			return "O6";
-		default:
-			break;
-		}
-	}
-
 	switch (state) {
 	case AIROHA_XGPON_O1:
 		return "O1";
-	case AIROHA_XGPON_O2_3:
-		return "O2_3";
+	case AIROHA_XGPON_O2:
+		return "O2";
+	case AIROHA_XGPON_O3:
+		return "O3";
 	case AIROHA_XGPON_O4:
 		return "O4";
 	case AIROHA_XGPON_O5:
 		return "O5";
+	case AIROHA_XGPON_O6:
+		return "O6";
 	case AIROHA_XGPON_O7:
 		return "O7";
 	default:
@@ -237,7 +228,7 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	if (nla_put_string(reply, XPON_REGISTRATION_ONU_STATE,
 	                   epon ? "not-applicable" :
 	                          airoha_xgpon_onu_state_name(
-	                                  xpon->active_mode, xpon->onu_state)))
+	                                  xpon->onu_state)))
 		goto out;
 	if (nla_put_u8(reply, XPON_REGISTRATION_ONU_ID_VALID,
 	               !epon && (xpon->onu_state == AIROHA_XGPON_O4 ||
@@ -660,8 +651,7 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
 		           "registration_id_configured: %d\n"
 		           "ploamd_accepted: %u\n"
 		           "ploamd_rejected: %u\n",
-		           airoha_xgpon_onu_state_name(xpon->active_mode,
-		                                       xpon->onu_state),
+airoha_xgpon_onu_state_name(xpon->onu_state),
 		           xpon->onu_id,
 		           xpon->identity.active_identity.serial_configured,
 		           xpon->identity.active_identity

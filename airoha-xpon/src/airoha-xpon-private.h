@@ -16,6 +16,7 @@
 #include "airoha-xpon-regs.h"
 
 struct attribute_group;
+struct airoha_xpon_igmp;
 struct crypto_sync_skcipher;
 struct device;
 struct net_device;
@@ -94,12 +95,13 @@ struct airoha_xpon_epon {
 	u32 last_register_status;
 };
 
-/* ONU states match hardware ACTIVATION_ST[3:0] values. O3 and O6 exist only
- * in GPON (G.984.3); the XG-PON MAC uses O1/O2_3/O4/O5/O7.
+/* ONU states match hardware ACTIVATION_ST[3:0] values. The XG-PON and GPON
+ * MACs share the O1..O7 numbering (G.984.3 / G.987.2); O3 and O6 are only
+ * exercised under GPON.
  */
 enum airoha_xgpon_onu_state {
 	AIROHA_XGPON_O1 = 1,
-	AIROHA_XGPON_O2_3 = 2,
+	AIROHA_XGPON_O2 = 2,
 	AIROHA_XGPON_O3 = 3,
 	AIROHA_XGPON_O4 = 4,
 	AIROHA_XGPON_O5 = 5,
@@ -266,6 +268,7 @@ struct airoha_xpon {
 	struct airoha_xpon_data_path_state data_path;
 	struct airoha_xpon_epon epon;
 	struct airoha_xpon_stats stats;
+	struct airoha_xpon_igmp *igmp;
 	struct mutex state_lock;
 	struct mutex ploam_lock;
 	struct work_struct start_work;
