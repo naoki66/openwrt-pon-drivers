@@ -38,6 +38,9 @@
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
 #include <net/addrconf.h>
+#include <net/mld.h>
+#undef mld_type  /* avoid <net/mld.h> macro polluting local var name */
+#include <net/genetlink.h>
 
 #ifdef CONFIG_AIROHA_PON_COMPAT
 #include <linux/airoha_ppe_compat.h>
@@ -59,12 +62,12 @@
 #define igmp_dbg(igmp, level, fmt, ...)				\
 	do {							\
 		if ((igmp)->debug_level & (level))		\
-			dev_info(&(igmp)->xpon->dev,		\
+			dev_info((igmp)->xpon->dev,		\
 				 "igmp: " fmt, ##__VA_ARGS__);	\
 	} while (0)
 
 #define igmp_err(igmp, fmt, ...)				\
-	dev_err(&(igmp)->xpon->dev, "igmp: " fmt, ##__VA_ARGS__)
+	dev_err((igmp)->xpon->dev, "igmp: " fmt, ##__VA_ARGS__)
 
 /* ---- Defaults (from SDK defaults + RFC 3376) ---- */
 
@@ -78,45 +81,7 @@
 #define DEFAULT_PROTO_MASK		(IGMP_MASK_V2 | IGMP_MASK_V3 | \
 					 MLD_MASK_V1 | MLD_MASK_V2)
 
-/* IGMPv3 report header layout (RFC 3376 §4.2).
- * The kernel's <linux/igmp.h> does not expose these; define locally.
- */
-struct igmpv3_report {
-	u8	type;
-	u8	resv1;
-	__be16	csum;
-	u16	resv2;
-	__be16	ngrp;
-	/* group records follow */
-} __packed;
-
-struct igmpv3_grec {
-	u8	type;		/* record type */
-	u8	aux_len;	/* aux data length in 32-bit words */
-	__be16	nsrc;		/* number of sources */
-	__be32	mcast_addr;	/* group address */
-	/* source addresses follow */
-} __packed;
-
-/* MLDv2 report (RFC 3810 §5).
- * <linux/icmpv6.h> provides struct mld_msg (v1) but not v2 report.
- */
-struct mld2_report {
-	u8	type;		/* 143 */
-	u8	resv;
-	__be16	csum;
-	__be16	resv2;
-	__be16	ngrp;
-	/* group records follow */
-} __packed;
-
-struct mld2_grec {
-	u8	type;
-	u8	aux_len;
-	__be16	nsrc;
-	struct in6_addr	mcast_addr;	/* group address */
-	/* source addresses follow */
-} __packed;
+/* IGMPv3/MLDv2 report structs come from <linux/igmp.h> and <net/mld.h>. */
 
 /* ---- Forward declarations ---- */
 
@@ -128,7 +93,7 @@ static unsigned int igmp_nf_hook(void *priv, struct sk_buff *skb,
 
 /* ---- Address helpers (ported from SDK core.c) ---- */
 
-static bool igmp_is_multicast_addr(const u8 *addr, int len)
+static __maybe_unused bool igmp_is_multicast_addr(const u8 *addr, int len)
 {
 	if (len == 4) {
 		/* IPv4 multicast: 224.0.0.0/4 (0xe0–0xef) */
@@ -141,7 +106,7 @@ static bool igmp_is_multicast_addr(const u8 *addr, int len)
 	return false;
 }
 
-static void igmp_ip4_to_mac(const u8 *ip4, u8 *mac)
+static __maybe_unused void igmp_ip4_to_mac(const u8 *ip4, u8 *mac)
 {
 	mac[0] = 0x01;
 	mac[1] = 0x00;
@@ -151,7 +116,7 @@ static void igmp_ip4_to_mac(const u8 *ip4, u8 *mac)
 	mac[5] = ip4[3];
 }
 
-static void igmp_ip6_to_mac(const u8 *ip6, u8 *mac)
+static __maybe_unused void igmp_ip6_to_mac(const u8 *ip6, u8 *mac)
 {
 	mac[0] = 0x33;
 	mac[1] = 0x33;
@@ -166,7 +131,7 @@ static bool igmp_addr_equal(const u8 *a, const u8 *b, int len)
 	return memcmp(a, b, len) == 0;
 }
 
-static bool igmp_addr_zero(const u8 *addr, int len)
+static __maybe_unused bool igmp_addr_zero(const u8 *addr, int len)
 {
 	int i;
 	for (i = 0; i < len; i++)
@@ -209,8 +174,8 @@ static void igmp_fwd_rcu_free(struct rcu_head *rcu)
 {
 	struct airoha_xpon_igmp_fwd *fwd =
 		container_of(rcu, struct airoha_xpon_igmp_fwd, rcu);
-	del_timer_sync(&fwd->age_timer);
-	del_timer_sync(&fwd->leave_timer);
+	timer_delete_sync(&fwd->age_timer);
+	timer_delete_sync(&fwd->leave_timer);
 	kfree(fwd);
 }
 
@@ -350,7 +315,7 @@ static void igmp_hw_schedule_flush(struct airoha_xpon_igmp *igmp)
 
 static void igmp_fwd_age_timer(struct timer_list *t)
 {
-	struct airoha_xpon_igmp_fwd *fwd = from_timer(fwd, t, age_timer);
+	struct airoha_xpon_igmp_fwd *fwd = timer_container_of(fwd, t, age_timer);
 
 	/*
 	 * Aging: re-arm the timer. Full aging sweep (removing stale
@@ -367,7 +332,7 @@ static void igmp_fwd_age_timer(struct timer_list *t)
 
 static void igmp_fwd_leave_timer(struct timer_list *t)
 {
-	struct airoha_xpon_igmp_fwd *fwd = from_timer(fwd, t, leave_timer);
+	struct airoha_xpon_igmp_fwd *fwd = timer_container_of(fwd, t, leave_timer);
 	unsigned long timeout = fwd->join_time + DEFAULT_LAST_MEM_INTERVAL * HZ;
 
 	if (time_before(jiffies, timeout)) {
@@ -505,7 +470,7 @@ static int igmp_handle_v3_report(struct airoha_xpon_igmp *igmp,
 		return -EINVAL;
 
 	rep = (struct igmpv3_report *)skb_transport_header(skb);
-	ngrp = ntohs(rep->ngrp);
+	ngrp = ntohs(rep->ngrec);
 
 	iph = ip_hdr(skb);
 	src[0] = (ntohl(iph->saddr) >> 24) & 0xff;
@@ -519,7 +484,7 @@ static int igmp_handle_v3_report(struct airoha_xpon_igmp *igmp,
 		struct airoha_xpon_igmp_fwd *fwd;
 		u8 grp[4];
 		u8 zero_src[4] = { 0 };
-		u8 mode = 0;
+		int mode = 0;
 		bool is_join = false;
 
 		if (!pskb_may_pull(skb, offset + sizeof(*grec)))
@@ -527,16 +492,16 @@ static int igmp_handle_v3_report(struct airoha_xpon_igmp *igmp,
 
 		grec = (struct igmpv3_grec *)(skb_transport_header(skb) +
 		       offset);
-		grp[0] = (ntohl(grec->mcast_addr) >> 24) & 0xff;
-		grp[1] = (ntohl(grec->mcast_addr) >> 16) & 0xff;
-		grp[2] = (ntohl(grec->mcast_addr) >> 8) & 0xff;
-		grp[3] = ntohl(grec->mcast_addr) & 0xff;
+		grp[0] = (ntohl(grec->grec_mca) >> 24) & 0xff;
+		grp[1] = (ntohl(grec->grec_mca) >> 16) & 0xff;
+		grp[2] = (ntohl(grec->grec_mca) >> 8) & 0xff;
+		grp[3] = ntohl(grec->grec_mca) & 0xff;
 
-		switch (grec->type) {
+		switch (grec->grec_type) {
 		case IGMPV3_MODE_IS_INCLUDE:
 		case IGMPV3_CHANGE_TO_INCLUDE:
 			mode = IGMP_MODE_INCLUDE;
-			is_join = (ntohs(grec->nsrc) > 0);
+			is_join = (ntohs(grec->grec_nsrcs) > 0);
 			break;
 		case IGMPV3_MODE_IS_EXCLUDE:
 		case IGMPV3_CHANGE_TO_EXCLUDE:
@@ -581,8 +546,8 @@ static int igmp_handle_v3_report(struct airoha_xpon_igmp *igmp,
 
 		/* Skip past this group record (header + sources). */
 		offset += sizeof(*grec) +
-			  ntohs(grec->nsrc) * 4 +
-			  grec->aux_len * 4;
+			  ntohs(grec->grec_nsrcs) * 4 +
+			  grec->grec_auxwords * 4;
 	}
 
 	igmp_dbg(igmp, IGMP_DBG_TRACE,
@@ -648,7 +613,7 @@ static int mld_handle_v1_report(struct airoha_xpon_igmp *igmp,
 		return -EINVAL;
 
 	mld = (struct mld_msg *)skb_transport_header(skb);
-	memcpy(grp, &mld->mld_group, sizeof(grp));
+	memcpy(grp, &mld->mld_mca, sizeof(grp));
 
 	spin_lock_bh(&igmp->fwd_lock);
 
@@ -679,7 +644,7 @@ static int mld_handle_v2_report(struct airoha_xpon_igmp *igmp,
 		return -EINVAL;
 
 	rep = (struct mld2_report *)skb_transport_header(skb);
-	ngrp = ntohs(rep->ngrp);
+	ngrp = ntohs(rep->mld2r_ngrec);
 	offset = sizeof(*rep);
 
 	for (i = 0; i < ngrp; i++) {
@@ -693,12 +658,12 @@ static int mld_handle_v2_report(struct airoha_xpon_igmp *igmp,
 
 		grec = (struct mld2_grec *)(skb_transport_header(skb) +
 		       offset);
-		memcpy(grp, &grec->mcast_addr, sizeof(grp));
+		memcpy(grp, &grec->grec_mca, sizeof(grp));
 
-		switch (grec->type) {
+		switch (grec->grec_type) {
 		case IGMPV3_MODE_IS_INCLUDE:
 		case IGMPV3_CHANGE_TO_INCLUDE:
-			is_join = (ntohs(grec->nsrc) > 0);
+			is_join = (ntohs(grec->grec_nsrcs) > 0);
 			break;
 		case IGMPV3_MODE_IS_EXCLUDE:
 		case IGMPV3_CHANGE_TO_EXCLUDE:
@@ -738,8 +703,8 @@ static int mld_handle_v2_report(struct airoha_xpon_igmp *igmp,
 		spin_unlock_bh(&igmp->fwd_lock);
 
 		offset += sizeof(*grec) +
-			  ntohs(grec->nsrc) * 16 +
-			  grec->aux_len * 4;
+			  ntohs(grec->grec_nsrcs) * 16 +
+			  grec->grec_auxwords * 4;
 	}
 
 	return 0;
@@ -757,7 +722,7 @@ static int mld_handle_done(struct airoha_xpon_igmp *igmp,
 		return -EINVAL;
 
 	mld = (struct mld_msg *)skb_transport_header(skb);
-	memcpy(grp, &mld->mld_group, sizeof(grp));
+	memcpy(grp, &mld->mld_mca, sizeof(grp));
 
 	spin_lock_bh(&igmp->fwd_lock);
 
@@ -958,7 +923,7 @@ static unsigned int igmp_nf_hook(void *priv, struct sk_buff *skb,
 
 /* ---- Whitelist access control (ported from SDK core.c) ---- */
 
-static bool igmp_whitelist_allows(struct airoha_xpon_igmp *igmp, u8 proto,
+static __maybe_unused bool igmp_whitelist_allows(struct airoha_xpon_igmp *igmp, u8 proto,
 				  u8 port, u16 vid, const u8 *grp)
 {
 	struct airoha_xpon_igmp_wl *wl;
@@ -1200,7 +1165,7 @@ void airoha_xpon_igmp_destroy(struct airoha_xpon_igmp *igmp)
 		list_for_each_entry_safe(wl, wl_tmp, &igmp->ports[i].dyn_wl,
 					 list) {
 			list_del(&wl->list);
-			del_timer_sync(&wl->preview_timer);
+			timer_delete_sync(&wl->preview_timer);
 			kfree(wl);
 		}
 		list_for_each_entry_safe(wl, wl_tmp, &igmp->ports[i].sta_wl,

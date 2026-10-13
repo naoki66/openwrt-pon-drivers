@@ -73,7 +73,7 @@ struct airoha_xpon_igmp_fwd {
 
 	u8	proto;		/* 4 = IPv4/IGMP, 6 = IPv6/MLD */
 	u8	igmp_ver;	/* 1, 2, 3 for IGMP; 1, 2 for MLD */
-	u8	mode;		/* INCLUDE / EXCLUDE (IGMPv3 only) */
+	int	mode;		/* INCLUDE / EXCLUDE (IGMPv3 only), 0x100/0x200 */
 	u8	port;		/* UNI port index */
 	u16	vid;		/* VLAN ID */
 	u8	grp_addr[16];	/* multicast group address */
