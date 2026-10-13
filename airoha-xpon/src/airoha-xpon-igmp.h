@@ -202,6 +202,10 @@ int airoha_xpon_igmp_get_config(struct airoha_xpon_igmp *igmp,
 				struct sk_buff *reply);
 int airoha_xpon_igmp_set_config(struct airoha_xpon_igmp *igmp,
 				struct genl_info *info);
+int airoha_xpon_igmp_set_mvlan(struct airoha_xpon_igmp *igmp,
+			       struct genl_info *info);
+int airoha_xpon_igmp_get_mvlan(struct airoha_xpon_igmp *igmp,
+			       struct sk_buff *reply);
 int airoha_xpon_igmp_get_fwdtable(struct airoha_xpon_igmp *igmp,
 				  struct sk_buff *reply);
 

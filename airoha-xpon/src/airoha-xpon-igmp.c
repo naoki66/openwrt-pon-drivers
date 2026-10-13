@@ -214,7 +214,7 @@ static bool igmp_mvlan_find(struct airoha_xpon_igmp *igmp, u16 vid)
 	return !has_entry;
 }
 
-static __maybe_unused int igmp_mvlan_add(struct airoha_xpon_igmp *igmp, u16 vid)
+static int igmp_mvlan_add(struct airoha_xpon_igmp *igmp, u16 vid)
 {
 	int i;
 
@@ -235,7 +235,7 @@ static __maybe_unused int igmp_mvlan_add(struct airoha_xpon_igmp *igmp, u16 vid)
 	return -ENOSPC;
 }
 
-static __maybe_unused int igmp_mvlan_del(struct airoha_xpon_igmp *igmp, u16 vid)
+static int igmp_mvlan_del(struct airoha_xpon_igmp *igmp, u16 vid)
 {
 	int i;
 
@@ -1103,6 +1103,88 @@ int airoha_xpon_igmp_set_config(struct airoha_xpon_igmp *igmp,
 		igmp->mvlan_enabled = nla_get_u8(tb[XPON_IGMP_CFG_MVLAN]);
 
 	return 0;
+}
+
+/* ---- Netlink MVLAN entry management ---- */
+
+int airoha_xpon_igmp_set_mvlan(struct airoha_xpon_igmp *igmp,
+			       struct genl_info *info)
+{
+	static const struct nla_policy mv_policy[XPON_IGMP_MVLAN_MAX + 1] = {
+		[XPON_IGMP_MVLAN_OP]	= NLA_POLICY_RANGE(NLA_U8,
+					AIROHA_XPON_IGMP_MVLAN_OP_ADD,
+					AIROHA_XPON_IGMP_MVLAN_OP_DEL),
+		[XPON_IGMP_MVLAN_VID]	= NLA_POLICY_RANGE(NLA_U16, 1, 4094),
+	};
+	struct nlattr *na = info->attrs[AIROHA_XPON_ATTR_IGMP_MVLAN];
+	struct nlattr *tb[XPON_IGMP_MVLAN_MAX + 1];
+	u8 op;
+	u16 vid;
+	int ret;
+
+	if (!igmp)
+		return -EINVAL;
+	if (!na)
+		return -EINVAL;
+
+	ret = nla_parse_nested(tb, XPON_IGMP_MVLAN_MAX, na, mv_policy, NULL);
+	if (ret)
+		return ret;
+
+	if (!tb[XPON_IGMP_MVLAN_OP] || !tb[XPON_IGMP_MVLAN_VID])
+		return -EINVAL;
+
+	op = nla_get_u8(tb[XPON_IGMP_MVLAN_OP]);
+	vid = nla_get_u16(tb[XPON_IGMP_MVLAN_VID]);
+
+	spin_lock_bh(&igmp->fwd_lock);
+	if (op == AIROHA_XPON_IGMP_MVLAN_OP_ADD)
+		ret = igmp_mvlan_add(igmp, vid);
+	else
+		ret = igmp_mvlan_del(igmp, vid);
+	spin_unlock_bh(&igmp->fwd_lock);
+
+	if (!ret)
+		igmp_hw_schedule_flush(igmp);
+
+	return ret;
+}
+
+int airoha_xpon_igmp_get_mvlan(struct airoha_xpon_igmp *igmp,
+			       struct sk_buff *reply)
+{
+	int i;
+	int ret;
+
+	if (!igmp)
+		return -EINVAL;
+
+	spin_lock_bh(&igmp->fwd_lock);
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
+		struct nlattr *entry;
+
+		if (!igmp->mvlan[i].valid)
+			continue;
+
+		entry = nla_nest_start(reply, XPON_IGMP_MVLAN_ENTRY);
+		if (!entry) {
+			ret = -EMSGSIZE;
+			goto out;
+		}
+		ret = nla_put_u16(reply, XPON_IGMP_MVLAN_VID,
+				  igmp->mvlan[i].mvlan_id) ?:
+		      nla_put_u8(reply, XPON_IGMP_MVLAN_PORT_MASK,
+				 igmp->mvlan[i].port_mask);
+		if (ret)
+			goto out;
+		nla_nest_end(reply, entry);
+	}
+	spin_unlock_bh(&igmp->fwd_lock);
+	return 0;
+
+out:
+	spin_unlock_bh(&igmp->fwd_lock);
+	return ret;
 }
 
 int airoha_xpon_igmp_get_fwdtable(struct airoha_xpon_igmp *igmp,

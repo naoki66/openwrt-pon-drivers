@@ -22,6 +22,8 @@ enum airoha_xpon_genl_command {
 	AIROHA_XPON_CMD_GET_IGMP,
 	AIROHA_XPON_CMD_SET_IGMP,
 	AIROHA_XPON_CMD_GET_IGMP_FWD,
+	AIROHA_XPON_CMD_SET_IGMP_MVLAN,
+	AIROHA_XPON_CMD_GET_IGMP_MVLAN,
 };
 
 enum airoha_xpon_genl_attribute {
@@ -36,6 +38,7 @@ enum airoha_xpon_genl_attribute {
 	AIROHA_XPON_ATTR_COUNTERS,
 	AIROHA_XPON_ATTR_IGMP_CONFIG,
 	AIROHA_XPON_ATTR_IGMP_FWD,
+	AIROHA_XPON_ATTR_IGMP_MVLAN,
 	__AIROHA_XPON_ATTR_MAX,
 };
 
@@ -140,5 +143,22 @@ enum airoha_xpon_igmp_fwd_attr {
 	__XPON_IGMP_FWD_MAX,
 };
 #define XPON_IGMP_FWD_MAX (__XPON_IGMP_FWD_MAX - 1)
+
+/* MVLAN entry management attributes (nested under
+ * AIROHA_XPON_ATTR_IGMP_MVLAN).  SET takes OP + VID; GET dumps
+ * an ENTRY per configured MVLAN.
+ */
+enum airoha_xpon_igmp_mvlan_attr {
+	XPON_IGMP_MVLAN_UNSPEC,
+	XPON_IGMP_MVLAN_OP,		/* u8: AIROHA_XPON_IGMP_MVLAN_OP_* */
+	XPON_IGMP_MVLAN_VID,		/* u16: service VLAN ID */
+	XPON_IGMP_MVLAN_ENTRY,		/* nested (GET reply only) */
+	XPON_IGMP_MVLAN_PORT_MASK,	/* u8: bound UNI port bitmap */
+	__XPON_IGMP_MVLAN_MAX,
+};
+#define XPON_IGMP_MVLAN_MAX (__XPON_IGMP_MVLAN_MAX - 1)
+
+#define AIROHA_XPON_IGMP_MVLAN_OP_ADD	1
+#define AIROHA_XPON_IGMP_MVLAN_OP_DEL	2
 
 #endif /* _AIROHA_XPON_NETLINK_H_ */

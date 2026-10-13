@@ -150,6 +150,7 @@ static const struct nla_policy airoha_xpon_genl_policy[AIROHA_XPON_ATTR_MAX +
 		NLA_U8, AIROHA_XPON_MODE_GPON, AIROHA_XPON_MODE_EPON_10G_10G),
 	[AIROHA_XPON_ATTR_ACTIVE_MODE] = { .type = NLA_U8 },
 	[AIROHA_XPON_ATTR_IGMP_CONFIG] = { .type = NLA_NESTED },
+	[AIROHA_XPON_ATTR_IGMP_MVLAN] = { .type = NLA_NESTED },
 };
 
 /* ---- IGMP snooping genl handlers ---- */
@@ -257,6 +258,65 @@ static int airoha_xpon_genl_get_igmp_fwd(struct sk_buff *skb,
 	return genlmsg_reply(reply, info);
 }
 
+static int airoha_xpon_genl_set_igmp_mvlan(struct sk_buff *skb,
+                                           struct genl_info *info)
+{
+	struct airoha_xpon *xpon;
+
+	if (!info->attrs[AIROHA_XPON_ATTR_IFINDEX])
+		return -EINVAL;
+	xpon = airoha_xpon_find_locked(genl_info_net(info),
+		nla_get_u32(info->attrs[AIROHA_XPON_ATTR_IFINDEX]));
+	if (!xpon || !xpon->igmp)
+		return -ENODEV;
+
+	return airoha_xpon_igmp_set_mvlan(xpon->igmp, info);
+}
+
+static int airoha_xpon_genl_get_igmp_mvlan(struct sk_buff *skb,
+                                           struct genl_info *info)
+{
+	struct airoha_xpon *xpon;
+	struct sk_buff *reply;
+	void *header;
+	struct nlattr *mv;
+	int ret;
+
+	if (!info->attrs[AIROHA_XPON_ATTR_IFINDEX])
+		return -EINVAL;
+	xpon = airoha_xpon_find_locked(genl_info_net(info),
+		nla_get_u32(info->attrs[AIROHA_XPON_ATTR_IFINDEX]));
+	if (!xpon || !xpon->igmp)
+		return -ENODEV;
+
+	reply = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!reply)
+		return -ENOMEM;
+	header = genlmsg_put_reply(reply, info, &airoha_xpon_genl_family, 0,
+				   AIROHA_XPON_CMD_GET_IGMP_MVLAN);
+	if (!header) {
+		nlmsg_free(reply);
+		return -EMSGSIZE;
+	}
+
+	mv = nla_nest_start(reply, AIROHA_XPON_ATTR_IGMP_MVLAN);
+	if (!mv) {
+		genlmsg_cancel(reply, header);
+		nlmsg_free(reply);
+		return -EMSGSIZE;
+	}
+	ret = airoha_xpon_igmp_get_mvlan(xpon->igmp, reply);
+	if (ret) {
+		genlmsg_cancel(reply, header);
+		nlmsg_free(reply);
+		return ret;
+	}
+	nla_nest_end(reply, mv);
+
+	genlmsg_end(reply, header);
+	return genlmsg_reply(reply, info);
+}
+
 static const struct genl_small_ops airoha_xpon_genl_ops[] = {
 	{
 		.cmd = AIROHA_XPON_CMD_GET_STATUS,
@@ -283,6 +343,15 @@ static const struct genl_small_ops airoha_xpon_genl_ops[] = {
 	{
 		.cmd = AIROHA_XPON_CMD_GET_IGMP_FWD,
 		.doit = airoha_xpon_genl_get_igmp_fwd,
+	},
+	{
+		.cmd = AIROHA_XPON_CMD_SET_IGMP_MVLAN,
+		.flags = GENL_ADMIN_PERM,
+		.doit = airoha_xpon_genl_set_igmp_mvlan,
+	},
+	{
+		.cmd = AIROHA_XPON_CMD_GET_IGMP_MVLAN,
+		.doit = airoha_xpon_genl_get_igmp_mvlan,
 	},
 };
 
