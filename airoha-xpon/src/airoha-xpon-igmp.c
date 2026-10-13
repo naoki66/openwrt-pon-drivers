@@ -187,6 +187,76 @@ static void igmp_fwd_del_locked(struct airoha_xpon_igmp *igmp,
 	call_rcu(&fwd->rcu, igmp_fwd_rcu_free);
 }
 
+/*
+ * MVLAN: restrict which VLANs may carry multicast.  When mvlan_enabled is
+ * true, only VLANs listed in the mvlan[] table get forwarding entries.
+ * An empty table means "no filter" (allow all), so enabling mvlan without
+ * configuring any entries is safe.  Mirrors xpon_ani_pass_mvlan() in the
+ * vendor SDK xpon_igmp_core.c.
+ */
+static bool igmp_mvlan_find(struct airoha_xpon_igmp *igmp, u16 vid)
+{
+	int i;
+	bool has_entry = false;
+
+	if (!igmp->mvlan_enabled)
+		return true;
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
+		if (igmp->mvlan[i].valid) {
+			has_entry = true;
+			if (igmp->mvlan[i].mvlan_id == vid)
+				return true;
+		}
+	}
+
+	/* Empty table = no filter (safe default). */
+	return !has_entry;
+}
+
+static __maybe_unused int igmp_mvlan_add(struct airoha_xpon_igmp *igmp, u16 vid)
+{
+	int i;
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
+		if (igmp->mvlan[i].valid && igmp->mvlan[i].mvlan_id == vid)
+			return 0;  /* already exists */
+	}
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
+		if (!igmp->mvlan[i].valid) {
+			igmp->mvlan[i].valid = true;
+			igmp->mvlan[i].mvlan_id = vid;
+			igmp->mvlan[i].port_mask = 0;
+			return 0;
+		}
+	}
+
+	return -ENOSPC;
+}
+
+static __maybe_unused int igmp_mvlan_del(struct airoha_xpon_igmp *igmp, u16 vid)
+{
+	int i;
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
+		if (igmp->mvlan[i].valid && igmp->mvlan[i].mvlan_id == vid) {
+			igmp->mvlan[i].valid = false;
+			return 0;
+		}
+	}
+
+	return -ENOENT;
+}
+
+static void igmp_mvlan_clear(struct airoha_xpon_igmp *igmp)
+{
+	int i;
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++)
+		igmp->mvlan[i].valid = false;
+}
+
 static struct airoha_xpon_igmp_fwd *
 igmp_fwd_add_locked(struct airoha_xpon_igmp *igmp, u8 proto, u8 igmp_ver,
 		    u8 port, u16 vid, const u8 *grp, const u8 *src,
@@ -194,6 +264,13 @@ igmp_fwd_add_locked(struct airoha_xpon_igmp *igmp, u8 proto, u8 igmp_ver,
 {
 	struct airoha_xpon_igmp_fwd *fwd;
 	int alen = (proto == 4) ? 4 : 16;
+
+
+	if (!igmp_mvlan_find(igmp, vid)) {
+		igmp_dbg(igmp, IGMP_DBG_TRACE,
+			 "mvlan: vid %u not in mvlan table, ignoring join\n", vid);
+		return NULL;
+	}
 
 	if (igmp->fwd_count >= AIROHA_XPON_IGMP_MAX_FWD_ENTRIES) {
 		igmp_err(igmp, "forwarding table full (%d entries)\n",
@@ -1092,6 +1169,7 @@ int airoha_xpon_igmp_create(struct airoha_xpon *xpon,
 	igmp->snooping = false;
 	igmp->mld_snooping = false;
 	igmp->mvlan_enabled = false;
+	igmp_mvlan_clear(igmp);
 	igmp->fast_leave = false;
 	igmp->debug_level = IGMP_DBG_ERROR;
 
