@@ -507,6 +507,18 @@ out_state:
 	return ret;
 }
 
+/*
+ * G.9807.1 XGS-PON OLTs address broadcast PLOAMd to 0x3fe instead of the
+ * 0x3ff broadcast ID. The vendor accepts that destination only in XGS-PON
+ * mode (airoha_sdk gpon_ploam.c:421/512/700).
+ */
+static bool airoha_xpon_dest_is_xgspon_broadcast(struct airoha_xpon *xpon,
+						u16 dest)
+{
+	return xpon->active_mode == AIROHA_XPON_MODE_XGSPON &&
+	       dest == AIROHA_XGPON_ALL_ONU_ID;
+}
+
 static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
                                        const u8 *message)
 {
@@ -515,12 +527,29 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 	u8 version = message[4] >> 4;
 	u8 delimiter_len = message[6] & 0x0f;
 	u8 preamble_len = message[15] & 0x0f;
-	u8 repeat = message[16] & 0x1f;
+	/*
+	 * XG-PON profiles carry a five-bit preamble repeat count while XGS-PON
+	 * profiles use the full byte (vendor XGPON_PREAMBLE_PEPEATE_MASK 0x1f
+	 * versus XGSPON_PREAMBLE_PEPEATE_MASK 0xff, gpon_dev.h:62-63).
+	 */
+	u8 repeat_mask = xpon->active_mode == AIROHA_XPON_MODE_XGSPON ?
+	                         0xff :
+	                         0x1f;
+	u8 repeat = message[16] & repeat_mask;
 	u32 length, psbu, valid_reg, length_reg, pon_tag0, pon_tag1;
 	u32 preamble_reg, delimiter_reg;
 	int ret;
 
-	if (line_rate || delimiter_len > 8 || preamble_len > 8)
+	/*
+	 * line_rate selects the OLT's upstream overhead profile: 0 is the
+	 * XG-PON 2.48832 Gbit/s burst and 1 the XGS-PON 9.95328 Gbit/s burst.
+	 * The vendor accepts each value only in the matching mode
+	 * (gpon_ploam.c:412/425), so XG-PON keeps rejecting the 10G profile
+	 * while XGS-PON now accepts it.
+	 */
+	if (line_rate && xpon->active_mode != AIROHA_XPON_MODE_XGSPON)
+		return -EINVAL;
+	if (delimiter_len > 8 || preamble_len > 8)
 		return -EINVAL;
 
 	length = preamble_len * repeat + delimiter_len;
@@ -866,7 +895,12 @@ static int airoha_xpon_accept_assign_onu_id(struct airoha_xpon *xpon,
 	u16 onu_id = (message[4] & 0x03) << 8 | message[5];
 	int ret;
 
-	if (dest != AIROHA_XGPON_BROADCAST_ID) {
+	/*
+	 * XGS-PON OLTs broadcast Assign_ONU-ID to 0x3fe as well; the vendor
+	 * accepts both destinations (gpon_ploam.c:512).
+	 */
+	if (dest != AIROHA_XGPON_BROADCAST_ID &&
+	    !airoha_xpon_dest_is_xgspon_broadcast(xpon, dest)) {
 		dev_dbg(xpon->dev, "Assign ONU-ID rejected: destination=%u\n",
 		        dest);
 		return -EINVAL;
@@ -949,7 +983,8 @@ static int airoha_xpon_accept_ranging_time(struct airoha_xpon *xpon,
 	}
 
 	if (xpon->onu_state != AIROHA_XGPON_O5 ||
-	    (dest != xpon->onu_id && dest != AIROHA_XGPON_BROADCAST_ID))
+	    (dest != xpon->onu_id && dest != AIROHA_XGPON_BROADCAST_ID &&
+	     !airoha_xpon_dest_is_xgspon_broadcast(xpon, dest)))
 		return -EINVAL;
 
 	if (absolute)
@@ -1007,7 +1042,15 @@ static int airoha_xpon_handle_ploamd(struct airoha_xpon *xpon,
 
 	switch (message[2]) {
 	case AIROHA_XGPON_PLOAMD_PROFILE:
-		if (dest != AIROHA_XGPON_BROADCAST_ID && dest != xpon->onu_id)
+		/*
+		 * XGS-PON OLTs may address the Profile message to the XGS-PON
+		 * broadcast destinations 0x3fe or 0x7ff instead of 0x3ff; the
+		 * vendor accepts all three in XGSPON mode (gpon_ploam.c:421).
+		 */
+		if (dest != AIROHA_XGPON_BROADCAST_ID && dest != xpon->onu_id &&
+		    !airoha_xpon_dest_is_xgspon_broadcast(xpon, dest) &&
+		    !(xpon->active_mode == AIROHA_XPON_MODE_XGSPON &&
+		      dest == AIROHA_XGPON_BROADCAST_ID_NOKIA))
 			return -EADDRNOTAVAIL;
 		ret = airoha_xpon_program_profile(xpon, message);
 		break;

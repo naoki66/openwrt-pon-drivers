@@ -177,6 +177,19 @@ static void airoha_xpon_xgpon_program_identity(struct airoha_xpon *xpon)
 		&xpon->identity.active_identity;
 	unsigned int i;
 
+	/*
+	 * The XGTC MAC answers SN requests from hardware once
+	 * O23_O4_SOFTWARE_REPLY is cleared, filling us_line_rate_cap
+	 * (Serial_Number_ONU octet 37) from US_RATE_CAP. Without the 10G bit
+	 * the OLT classifies the ONU as XG-PON, so XGS-PON mode declares both
+	 * upstream rates here; the vendor writes 0x03 into the same byte for
+	 * XGS-PON mode (gpon_ploam.c:162). XG-PON keeps the reset value, which
+	 * matches the vendor's hardware reply path.
+	 */
+	if (xpon->active_mode == AIROHA_XPON_MODE_XGSPON)
+		airoha_xgpon_write(xpon, AIROHA_XGPON_US_RATE_CAP,
+		                   AIROHA_XGPON_US_RATE_CAP_XGS);
+
 	if (identity->serial_configured) {
 		airoha_xgpon_write(
 			xpon, AIROHA_XGPON_VENDOR_ID,

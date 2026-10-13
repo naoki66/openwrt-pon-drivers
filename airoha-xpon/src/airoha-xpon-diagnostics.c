@@ -449,6 +449,10 @@ static int pon_pcs_debug_show(struct seq_file *m, void *unused)
 		seq_printf(m, "pcs_sync: %d\n",
 		           airoha_xpon_epon_pcs_synced(xpon));
 		airoha_xpon_epon_debug_pcs(xpon, m);
+	} else if (xpon->active_mode == AIROHA_XPON_MODE_GPON) {
+		seq_printf(m, "pcs_sync: %d\n",
+		           airoha_xpon_gpon_pcs_synced(xpon));
+		airoha_xpon_gpon_debug_pcs(xpon, m);
 	} else {
 		u32 sfp = airoha_pon_phy_read(xpon, AIROHA_XGPON_PHY_SFP_STA);
 		u32 sync = FIELD_GET(
@@ -489,6 +493,8 @@ static int pon_mac_debug_show(struct seq_file *m, void *unused)
 	epon = airoha_xpon_mode_is_epon(xpon->active_mode);
 	if (epon) {
 		airoha_xpon_epon_debug_mac(xpon, m);
+	} else if (xpon->active_mode == AIROHA_XPON_MODE_GPON) {
+		airoha_xpon_gpon_debug_mac(xpon, m);
 	} else {
 		seq_printf(m,
 		           "interrupt_status: 0x%08x\n"
@@ -496,13 +502,15 @@ static int pon_mac_debug_show(struct seq_file *m, void *unused)
 		           "fifo_error: 0x%08x\n"
 		           "tx_error: 0x%08x\n"
 		           "rx_error: 0x%08x\n"
-		           "mbi_mpi_stop: 0x%08x\n",
+		           "mbi_mpi_stop: 0x%08x\n"
+		           "us_rate_cap: 0x%08x\n",
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_INT_STATUS),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_INT_ENABLE),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_FIFO_ERR_STS),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_TX_ERR_STS),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_RX_ERR_STS),
-		           airoha_xgpon_read(xpon, AIROHA_XGPON_MBI_MPI_STOP));
+		           airoha_xgpon_read(xpon, AIROHA_XGPON_MBI_MPI_STOP),
+		           airoha_xgpon_read(xpon, AIROHA_XGPON_US_RATE_CAP));
 	}
 out:
 	mutex_unlock(&xpon->state_lock);
@@ -517,7 +525,8 @@ static int pon_crypto_debug_show(struct seq_file *m, void *unused)
 
 	mutex_lock(&xpon->state_lock);
 	active = xpon->rx_active &&
-	         !airoha_xpon_mode_is_epon(xpon->active_mode);
+	         !airoha_xpon_mode_is_epon(xpon->active_mode) &&
+	         xpon->active_mode != AIROHA_XPON_MODE_GPON;
 	seq_printf(m, "active: %d\n", active);
 	if (active)
 		seq_printf(m,

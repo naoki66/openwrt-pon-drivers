@@ -13,10 +13,17 @@
 
 static const struct airoha_xpon_mode_info airoha_xpon_modes[] = {
 	{
+		/*
+		 * GPON hardware is present (DTS "gpon" window, PCS GPON mode,
+		 * PON PHY GPON_MODE bit) and the G.984 activation path follows
+		 * the vendor stack shape (airoha_sdk xpon_1g, EN7581);
+		 * end-to-end activation still needs an on-hardware OLT.
+		 */
 		.mode = AIROHA_XPON_MODE_GPON,
 		.name = "gpon",
 		.frontend_mode = AIROHA_PON_FRONTEND_MODE_GPON,
 		.control_protocol = AIROHA_XPON_CONTROL_OMCI,
+		.mac_supported = true,
 	},
 	{
 		.mode = AIROHA_XPON_MODE_XGPON,

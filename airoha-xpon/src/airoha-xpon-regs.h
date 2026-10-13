@@ -18,6 +18,19 @@
 #define AIROHA_XGPON_FIFO_ERR_STS       0x0050
 #define AIROHA_XGPON_TX_ERR_STS         0x0054
 #define AIROHA_XGPON_RX_ERR_STS         0x0058
+/*
+ * US_RATE_CAP feeds the us_line_rate_cap byte (Serial_Number_ONU octet 37)
+ * of the hardware-generated SN reply: bit 1 declares the 9.95328 Gbit/s
+ * XGS-PON upstream, bit 0 the 2.48832 Gbit/s XG-PON upstream. The OLT
+ * classifies the ONU from that byte, so XGS-PON mode must set both bits.
+ * Vendor reference: US_RATE_CAP at 0x509C (xgpon_mac_reg_c_header.h:4348),
+ * fields us_10g_cap/us_2p5g_cap at :4775-4776.
+ */
+#define AIROHA_XGPON_US_RATE_CAP     0x009c
+#define AIROHA_XGPON_US_RATE_CAP_2P5G BIT(0)
+#define AIROHA_XGPON_US_RATE_CAP_10G  BIT(1)
+#define AIROHA_XGPON_US_RATE_CAP_XGS \
+	(AIROHA_XGPON_US_RATE_CAP_10G | AIROHA_XGPON_US_RATE_CAP_2P5G)
 #define AIROHA_XGPON_O23_O4_PLOAMU_CTRL 0x0100
 #define AIROHA_XGPON_ACTIVATION_ST      0x0104
 #define AIROHA_XGPON_RSP_TIME           0x0108
@@ -301,5 +314,173 @@
 #define AIROHA_XGPON_GEM_US_ENCRYPT BIT(16)
 #define AIROHA_XGPON_GEM_ID_MASK    GENMASK(15, 0)
 #define AIROHA_XGPON_GEM_CMD_DONE   BIT(31)
+
+/*
+ * AN7581 GPON MAC offsets within the 0x1fb64000 window (DTS reg-names
+ * "gpon"). Vendor addresses are offset + 0x4000 (airoha_sdk private/xpon_1g
+ * inc/gpon/gpon_mac_reg_c_header_en7521.h); that driver lists EN7581 among
+ * its chips (TCSUPPORT_CPU_EN7581). Per G.984.3, ONU-IDs are 8 bits,
+ * Alloc-IDs and GEM Port IDs 12 bits, and the PLOAM destination is one byte
+ * with broadcast 0xff. PLOAMu/PLOAMd messages occupy three 32-bit words
+ * (12 bytes) in big-endian word order.
+ */
+#define AIROHA_GPON_ONU_ID            0x0000
+#define AIROHA_GPON_ONU_ID_MASK       GENMASK(7, 0)
+#define AIROHA_GPON_ONU_ID_VALID      BIT(15)
+#define AIROHA_GPON_GBL_CFG           0x0004
+#define AIROHA_GPON_GBL_SR_BLK_SIZE   GENMASK(7, 0)
+#define AIROHA_GPON_GBL_US_FEC_EN     BIT(16)
+#define AIROHA_GPON_INT_STATUS        0x0008
+#define AIROHA_GPON_INT_ENABLE        0x000c
+#define AIROHA_GPON_TCONT_ID_0_1      0x0020
+#define AIROHA_GPON_TCONT_ID_2_3      0x0024
+#define AIROHA_GPON_TCONT_ID_4_5      0x0028
+#define AIROHA_GPON_TCONT_ID_6_7      0x002c
+#define AIROHA_GPON_TCONT_ID_8_9      0x0030
+#define AIROHA_GPON_TCONT_ID_10_11    0x0034
+#define AIROHA_GPON_TCONT_ID_12_13    0x0038
+#define AIROHA_GPON_TCONT_ID_14_15    0x003c
+/* Each T-CONT register pairs two 12-bit Alloc-IDs with their valid bits. */
+#define AIROHA_GPON_TCONT0_ID_MASK    GENMASK(11, 0)
+#define AIROHA_GPON_TCONT0_VALID      BIT(15)
+#define AIROHA_GPON_TCONT1_ID_MASK    GENMASK(27, 16)
+#define AIROHA_GPON_TCONT1_VALID      BIT(31)
+#define AIROHA_GPON_GEM_PORT_CFG      0x0040
+#define AIROHA_GPON_GEM_PORT_STS      0x0044
+#define AIROHA_GPON_GEM_ID_MASK       GENMASK(11, 0)
+#define AIROHA_GPON_GEM_VALID         BIT(16)
+#define AIROHA_GPON_GEM_ENCRYPT       BIT(17)
+#define AIROHA_GPON_GEM_CMD_WRITE     BIT(31)
+#define AIROHA_GPON_GEM_VALID_STS     BIT(0)
+#define AIROHA_GPON_GEM_ENCRYPT_STS   BIT(1)
+#define AIROHA_GPON_GEM_CMD_DONE      BIT(31)
+#define AIROHA_GPON_OMCI_ID           0x0048
+#define AIROHA_GPON_OMCI_ID_MASK      GENMASK(11, 0)
+#define AIROHA_GPON_OMCI_ID_VALID     BIT(16)
+#define AIROHA_GPON_GEM_TBL_INIT      0x004c
+#define AIROHA_GPON_PLOAMU_FIFO_STS   0x0050
+#define AIROHA_GPON_PLOAMU_AVAIL_MASK GENMASK(7, 0)
+#define AIROHA_GPON_PLOAMU_UNDERRUN   BIT(31)
+#define AIROHA_GPON_PLOAMU_WDATA      0x0054
+#define AIROHA_GPON_PLOAMD_FIFO_STS   0x0058
+#define AIROHA_GPON_PLOAMD_USED_MASK  GENMASK(7, 0)
+#define AIROHA_GPON_PLOAMD_OVERRUN    BIT(31)
+#define AIROHA_GPON_PLOAMD_RDATA      0x005c
+#define AIROHA_GPON_AES_CFG           0x0060
+#define AIROHA_GPON_AES_ACTIVE_KEY0   0x0064
+#define AIROHA_GPON_AES_ACTIVE_KEY3   0x0070
+#define AIROHA_GPON_AES_SHADOW_KEY0   0x0074
+#define AIROHA_GPON_AES_SHADOW_KEY3   0x0080
+#define AIROHA_GPON_AES_KEY_SWITCH    0x0084
+#define AIROHA_GPON_PRE_ASSIGNED_DLY  0x00a4
+#define AIROHA_GPON_PRE_DLY_MASK      GENMASK(15, 0)
+#define AIROHA_GPON_PRE_DLY_EN        BIT(31)
+#define AIROHA_GPON_EQD               0x00a8
+#define AIROHA_GPON_RSP_TIME          0x00ac
+#define AIROHA_GPON_RESPONSE_TIME_MASK GENMASK(15, 0)
+#define AIROHA_GPON_VENDOR_ID         0x00b0
+#define AIROHA_GPON_VS_SN             0x00b4
+#define AIROHA_GPON_SN_MSG_CFG        0x00b8
+#define AIROHA_GPON_SN_RDM_DLY_MASK   GENMASK(11, 0)
+#define AIROHA_GPON_SN_TX_POWER_MODE  GENMASK(17, 16)
+#define AIROHA_GPON_SN_REQ_THR_MASK   GENMASK(31, 24)
+#define AIROHA_GPON_ACTIVATION_ST     0x00bc
+#define AIROHA_GPON_ACT_STATE_MASK    GENMASK(2, 0)
+#define AIROHA_GPON_TOD_CFG           0x00d0
+#define AIROHA_GPON_TOD_SPF_CNT_MASK  GENMASK(29, 0)
+#define AIROHA_GPON_NEW_TOD_SEC_L32   0x00d4
+#define AIROHA_GPON_NEW_TOD_NANO_SEC  0x00d8
+#define AIROHA_GPON_CUR_TOD_SEC_L32   0x00dc
+#define AIROHA_GPON_CUR_TOD_NANO_SEC  0x00e0
+#define AIROHA_GPON_TOD_CLK_PERIOD    0x00e4
+#define AIROHA_GPON_TX_FCS_TBL_INIT   0x0100
+#define AIROHA_GPON_MIB_CTRL_STS      0x0120
+#define AIROHA_GPON_MIB_RDATA_L32     0x0124
+#define AIROHA_GPON_MIB_RDATA_H32     0x0128
+#define AIROHA_GPON_MIB_WDATA_L32     0x012c
+#define AIROHA_GPON_MIB_WDATA_H32     0x0130
+#define AIROHA_GPON_MIB_TBL_INIT      0x0134
+#define AIROHA_GPON_GPIDX_TBL_CTRL    0x0140
+#define AIROHA_GPON_GPIDX_TBL_STS     0x0144
+#define AIROHA_GPON_GPIDX_TBL_INIT    0x0148
+#define AIROHA_GPON_MBI_MPI_STOP      0x0160
+/*
+ * G_MBI_MPI_STOP stop bits sit at 0/8/16/24 but the GPON done bits differ
+ * from the XG-PON MAC: mbi_rx_stop_done is bit 1, mbi_tx_stop_done bit 9
+ * (vendor gpon_mac_reg_c_header_en7521.h REG_G_MBI_MPI_STOP, EN7581 branch).
+ */
+#define AIROHA_GPON_MBI_RX_STOP        BIT(0)
+#define AIROHA_GPON_MBI_RX_STOP_DONE   BIT(1)
+#define AIROHA_GPON_MBI_TX_STOP        BIT(8)
+#define AIROHA_GPON_MBI_TX_STOP_DONE   BIT(9)
+#define AIROHA_GPON_MPI_RX_STOP        BIT(16)
+#define AIROHA_GPON_MPI_TX_STOP        BIT(24)
+#define AIROHA_GPON_MPI_RX_STOP_DONE   BIT(30)
+#define AIROHA_GPON_MPI_TX_STOP_DONE   BIT(31)
+#define AIROHA_GPON_MBI_MPI_STOP_MASK                            \
+	(AIROHA_GPON_MBI_RX_STOP | AIROHA_GPON_MBI_TX_STOP |     \
+	 AIROHA_GPON_MPI_RX_STOP | AIROHA_GPON_MPI_TX_STOP)
+#define AIROHA_GPON_MBI_MPI_STOP_DONE_MASK                       \
+	(AIROHA_GPON_MBI_RX_STOP_DONE | AIROHA_GPON_MBI_TX_STOP_DONE | \
+	 AIROHA_GPON_MPI_RX_STOP_DONE | AIROHA_GPON_MPI_TX_STOP_DONE)
+#define AIROHA_GPON_TCONT_ID_16_31_CFG 0x0180
+#define AIROHA_GPON_TCONT_ID_16_31_STS 0x0184
+/* The upper T-CONT half is a command port: index [19:16] selects T-CONT
+ * 16+index, the ID field carries a 12-bit Alloc-ID, and bit 27 marks the
+ * entry valid (gponDevSetTCont16_31, GPON_TCONT_WRITE = 1).
+ */
+#define AIROHA_GPON_TCONT_ID_MASK      GENMASK(11, 0)
+#define AIROHA_GPON_TCONT_INDEX_MASK   GENMASK(19, 16)
+#define AIROHA_GPON_TCONT_WR_VLD       BIT(27)
+#define AIROHA_GPON_TCONT_CMD_WRITE    BIT(31)
+#define AIROHA_GPON_TCONT_CMD_DONE     BIT(31)
+#define AIROHA_GPON_DBG_CAP_SETTING   0x0200
+#define AIROHA_GPON_PLOAMU_CTRL       0x03c4
+#define AIROHA_GPON_O3_O4_PLOAMU_CTRL BIT(0)
+#define AIROHA_GPON_PLOAMU_IND_CTRL   BIT(8)
+
+/* G_INT_STATUS/G_INT_ENABLE share one bit layout; bits 0-12 are activation
+ * events, bit 15 is EN7581 grant accounting, and bits 16-31 are errors.
+ */
+#define AIROHA_GPON_INT_PLOAMD_RECV       BIT(0)
+#define AIROHA_GPON_INT_PLOAMU_SENT       BIT(1)
+#define AIROHA_GPON_INT_SN_REQUEST        BIT(2)
+#define AIROHA_GPON_INT_SN_SENT_O3        BIT(3)
+#define AIROHA_GPON_INT_RANGING_REQUEST   BIT(4)
+#define AIROHA_GPON_INT_SN_SENT_O4        BIT(5)
+#define AIROHA_GPON_INT_SN_REQUEST_CRS    BIT(6)
+#define AIROHA_GPON_INT_LOS_GEM_DEL       BIT(7)
+#define AIROHA_GPON_INT_AES_KEY_SWITCH    BIT(8)
+#define AIROHA_GPON_INT_TOD_UPDATE        BIT(9)
+#define AIROHA_GPON_INT_TOD_1PPS          BIT(10)
+#define AIROHA_GPON_INT_DYING_GASP_SENT   BIT(11)
+#define AIROHA_GPON_INT_SN_REQUEST_O5     BIT(12)
+#define AIROHA_GPON_INT_RX_ERROR          BIT(16)
+#define AIROHA_GPON_INT_FIFO_ERROR        BIT(17)
+#define AIROHA_GPON_INT_BURST_SGL_DIFF    BIT(18)
+#define AIROHA_GPON_INT_TX_LATE_START     BIT(19)
+#define AIROHA_GPON_INT_RX_EOF_ERROR      BIT(20)
+#define AIROHA_GPON_INT_RX_GEM_INTERLEAVE BIT(21)
+#define AIROHA_GPON_INT_ACTIVATION_MASK                                  \
+	(AIROHA_GPON_INT_PLOAMD_RECV | AIROHA_GPON_INT_SN_REQUEST |       \
+	 AIROHA_GPON_INT_SN_SENT_O3 | AIROHA_GPON_INT_RANGING_REQUEST |   \
+	 AIROHA_GPON_INT_SN_SENT_O4 | AIROHA_GPON_INT_SN_REQUEST_CRS |    \
+	 AIROHA_GPON_INT_AES_KEY_SWITCH | AIROHA_GPON_INT_SN_REQUEST_O5)
+#define AIROHA_GPON_INT_ERROR_MASK                                      \
+	(AIROHA_GPON_INT_RX_ERROR | AIROHA_GPON_INT_FIFO_ERROR |          \
+	 AIROHA_GPON_INT_BURST_SGL_DIFF | AIROHA_GPON_INT_TX_LATE_START | \
+	 AIROHA_GPON_INT_RX_EOF_ERROR | AIROHA_GPON_INT_RX_GEM_INTERLEAVE)
+
+/* G.984.3 broadcast ONU-ID; GPON ONU-IDs are 8 bits. */
+#define AIROHA_GPON_BROADCAST_ONU_ID 0xff
+#define AIROHA_GPON_UNASSIGNED_ONU_ID 0xff
+
+/* The PLOAMu/PLOAMd FIFOs move whole three-word messages. */
+#define AIROHA_GPON_PLOAMD_WORDS  3
+#define AIROHA_GPON_PLOAMD_BYTES  (AIROHA_GPON_PLOAMD_WORDS * 4)
+#define AIROHA_GPON_PLOAMU_WORDS  3
+#define AIROHA_GPON_PLOAMU_BYTES  (AIROHA_GPON_PLOAMU_WORDS * 4)
+/* The T-CONT table holds 32 indices; GPON Alloc-IDs are 12 bits. */
+#define AIROHA_GPON_TCONT_COUNT 32
 
 #endif

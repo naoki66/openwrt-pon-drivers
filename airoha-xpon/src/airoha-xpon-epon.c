@@ -51,7 +51,6 @@
 	 AIROHA_XEPON_PCS_INT_LASER_LOSS | AIROHA_XEPON_PCS_INT_NO_LASER_LOSS)
 
 /* XEPON_1G pairs the 10G MAC with the 1.25G GEPON PHY block. */
-#define AIROHA_GEPON_PHYSET10              0x124
 #define AIROHA_GEPON_PHYSTA1               0x130
 #define AIROHA_GEPON_XPON_SETTING          0x138
 #define AIROHA_GEPON_ERROR_BYTES           0x238
@@ -64,7 +63,6 @@
 #define AIROHA_GEPON_INT_ENABLE            0x5f0
 #define AIROHA_GEPON_INT_CLEAR             0x5f4
 #define AIROHA_GEPON_INT_STATUS            0x5f8
-#define AIROHA_GEPON_GPON_MODE             BIT(31)
 #define AIROHA_GEPON_PHY_READY             GENMASK(20, 18)
 #define AIROHA_GEPON_PHY_READY_VALUE       6
 #define AIROHA_GEPON_STA_LOS               BIT(0)
@@ -102,6 +100,24 @@
 #define AIROHA_EPON_RX_OAM_COUNT           0x5ac
 #define AIROHA_EPON_RX_MPCP_COUNT          0x5b0
 #define AIROHA_EPON_TX_MPCP_COUNT          0x5e4
+
+/*
+ * 10G-EPON tuning registers. Offsets are relative to epon_base
+ * (XEPON_MAC_BASE + 0x6000); the vendor addresses in an7581_epon_reg[]
+ * (airoha_sdk private/xpon_10g/src/ic/AN7581.c) subtract 0x6000, and the
+ * expected values below come from that table. The u10g_/d10g_ fields only
+ * take effect with a 10G upstream, so they are programmed for 10G/10G only.
+ */
+#define AIROHA_EPON_OLT_DSCVINFO           0x1d0
+#define AIROHA_EPON_OLT_DSCVINFO_MATCH     GENMASK(7, 4)
+#define AIROHA_EPON_OLT_DSCVINFO_MIS       GENMASK(3, 0)
+#define AIROHA_EPON_U10G_RPT_QSIZEADJ      0x140
+#define AIROHA_EPON_TX_CAL_CONST2          0x208
+#define AIROHA_EPON_TX_CAL_CONST2_U10G     GENMASK(15, 0)
+#define AIROHA_EPON_TX_CAL_CONST3          0x20c
+#define AIROHA_EPON_TX_CAL_CONST3_U10G     (GENMASK(23, 16) | GENMASK(15, 8))
+#define AIROHA_EPON_BCLLID_CFG             0x244
+#define AIROHA_EPON_BCLLID_CFG_D10G        GENMASK(31, 16)
 
 #define AIROHA_EPON_GLB_STOP_MASK       (BIT(8) | BIT(9) | BIT(12) | BIT(13))
 #define AIROHA_EPON_GLB_DISCOVERY_BURST BIT(23)
@@ -150,8 +166,6 @@
 #define AIROHA_EPON_SYNC_TIME_MAX        0x5f
 #define AIROHA_EPON_TX_STAMP_ADJUST_BASE 0x002ffff1
 
-#define AIROHA_SCU_RSTCTRL1         0x834
-#define AIROHA_SCU_PON_MAC_RESET    BIT(31)
 #define AIROHA_SCU_SSR3             0x94
 #define AIROHA_SCU_EPON_LOGIC_RESET BIT(10)
 
@@ -273,6 +287,8 @@ void airoha_xpon_epon_debug_pcs(struct airoha_xpon *xpon, struct seq_file *m)
 
 void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m)
 {
+	u32 dscvinfo = airoha_epon_read(xpon, AIROHA_EPON_OLT_DSCVINFO);
+
 	/* Active-line registers require EPON MAC initialization first. */
 	seq_printf(m,
 	           "interrupt_status: 0x%08x\n"
@@ -284,6 +300,11 @@ void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m)
 	           "discovery_control: 0x%08x\n"
 	           "llid0_status: 0x%08x\n"
 	           "sync_time: 0x%04x\n"
+	           "olt_discovery_info: 0x%08x (match=%u mis=%u)\n"
+	           "u10g_rpt_qsizeadj: 0x%08x\n"
+	           "tx_cal_cnst2: 0x%08x\n"
+	           "tx_cal_cnst3: 0x%08x\n"
+	           "bcllid_cfg: 0x%08x\n"
 	           "rx_mpcp: %u\n"
 	           "tx_mpcp: %u\n"
 	           "rx_oam: %u\n"
@@ -298,6 +319,13 @@ void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m)
 	           airoha_epon_read(xpon, AIROHA_EPON_LLID_DISCOVERY_CTRL),
 	           airoha_epon_read(xpon, AIROHA_EPON_LLID0_DISCOVERY_STATUS),
 	           airoha_epon_read(xpon, AIROHA_EPON_SYNC_TIME) & 0xffff,
+	           dscvinfo,
+	           FIELD_GET(AIROHA_EPON_OLT_DSCVINFO_MATCH, dscvinfo),
+	           FIELD_GET(AIROHA_EPON_OLT_DSCVINFO_MIS, dscvinfo),
+	           airoha_epon_read(xpon, AIROHA_EPON_U10G_RPT_QSIZEADJ),
+	           airoha_epon_read(xpon, AIROHA_EPON_TX_CAL_CONST2),
+	           airoha_epon_read(xpon, AIROHA_EPON_TX_CAL_CONST3),
+	           airoha_epon_read(xpon, AIROHA_EPON_BCLLID_CFG),
 	           airoha_epon_read(xpon, AIROHA_EPON_RX_MPCP_COUNT),
 	           airoha_epon_read(xpon, AIROHA_EPON_TX_MPCP_COUNT),
 	           airoha_epon_read(xpon, AIROHA_EPON_RX_OAM_COUNT),
@@ -469,9 +497,27 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 		airoha_epon_update_bits(xpon, AIROHA_EPON_TRX_ADJUST_TIME4,
 		                        GENMASK(31, 16), 0xff90 << 16);
 	}
-	if (xpon->active_mode == AIROHA_XPON_MODE_EPON_10G_10G)
+	if (xpon->active_mode == AIROHA_XPON_MODE_EPON_10G_10G) {
 		airoha_epon_update_bits(xpon, AIROHA_EPON_TRX_ADJUST_TIME3,
 		                        GENMASK(15, 0), 0x8);
+		/*
+		 * Upstream 10G tuning registers that only the vendor expectation
+		 * table defines (an7581_epon_reg[]): report queue size, discovery
+		 * grant length and tail guard, EOB and minimum grant lengths, and
+		 * the 10G broadcast LLID. The 1G-side fields of these registers
+		 * keep their reset values because 10G/1G never uses them.
+		 */
+		airoha_epon_write(xpon, AIROHA_EPON_U10G_RPT_QSIZEADJ, 0x2);
+		airoha_epon_update_bits(xpon, AIROHA_EPON_TX_CAL_CONST2,
+		                        AIROHA_EPON_TX_CAL_CONST2_U10G,
+		                        0x0d04);
+		airoha_epon_update_bits(xpon, AIROHA_EPON_TX_CAL_CONST3,
+		                        AIROHA_EPON_TX_CAL_CONST3_U10G,
+		                        (0x03 << 16) | (0x0e << 8));
+		airoha_epon_update_bits(xpon, AIROHA_EPON_BCLLID_CFG,
+		                        AIROHA_EPON_BCLLID_CFG_D10G,
+		                        0x7ffe << 16);
+	}
 
 	ret = airoha_xpon_epon_program_mac(xpon);
 	if (ret)
