@@ -55,6 +55,10 @@ hint: no PPE flow; the group is not hardware-offloaded
 这条命令可以直接当验收脚用：`absent` 说明 MVLAN/join 有问题，`present` 说明
 已经真正落到硬件。**不要**退回到"机顶盒能不能收到"来判定。
 
+> **前置条件**：PPE 提供者由 `CONFIG_AIROHA_PON_COMPAT` 门控
+> （`920-xg2010g-pon-20-net-airoha-gate-pon-compatibility.patch`，为 XR1710G 隔离而设）。
+> 该配置关闭的板子上 `get_ppe` 返回 `-ENODEV`，CLI 会明确提示，而不是伪造一个 `absent`。
+
 `igmp mvlan` 输出示例：
 
 ```
