@@ -220,14 +220,24 @@ void airoha_xpon_gpon_stop_rx(struct airoha_xpon *xpon)
 	airoha_gpon_update_bits(xpon, AIROHA_GPON_MBI_MPI_STOP,
 	                        AIROHA_GPON_MBI_MPI_STOP_MASK,
 	                        AIROHA_GPON_MBI_MPI_STOP_MASK);
-	regmap_set_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
-	                AIROHA_SCU_PON_MAC_RESET);
 
 	airoha_gpon_write(xpon, AIROHA_GPON_ONU_ID,
 	                  AIROHA_GPON_BROADCAST_ONU_ID);
 	xpon->onu_id = AIROHA_GPON_BROADCAST_ONU_ID;
 	xpon->eqd = 0;
 	airoha_xpon_gpon_clear_tconts(xpon);
+
+	/*
+	 * The MAC reset is the last step, after every MAC register access.
+	 * The vendor never touches the MAC with RSTCTRL1[31] asserted:
+	 * gponDevResetCtrl() (xpon_1g gpon_dev.c) and the reset ioctl
+	 * (xpon_1g xpondrv.c) both pulse it as set -> 1us -> clear and only
+	 * then program the ONU-ID and T-CONTs.  clear_tconts() drives the
+	 * command port and polls AIROHA_GPON_TCONT_ID_16_31_STS, which the
+	 * MAC cannot answer while it is held in reset.
+	 */
+	regmap_set_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
+	                AIROHA_SCU_PON_MAC_RESET);
 	xpon->onu_state = AIROHA_XGPON_O1;
 	xpon->burst_profile_programmed = false;
 	xpon->rx_active = false;
@@ -984,9 +994,14 @@ void airoha_xpon_gpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 	airoha_gpon_update_bits(xpon, AIROHA_GPON_MBI_MPI_STOP,
 	                        AIROHA_GPON_MBI_MPI_STOP_MASK,
 	                        AIROHA_GPON_MBI_MPI_STOP_MASK);
+	/*
+	 * Clear the T-CONTs while the MAC can still answer the command port,
+	 * then assert the reset.  See airoha_xpon_gpon_stop_rx() for the
+	 * vendor reference (gponDevResetCtrl() / xpondrv.c reset ioctl).
+	 */
+	airoha_xpon_gpon_clear_tconts(xpon);
 	regmap_set_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
 	                AIROHA_SCU_PON_MAC_RESET);
-	airoha_xpon_gpon_clear_tconts(xpon);
 	xpon->mac_initialized = false;
 	xpon->onu_state = AIROHA_XGPON_O1;
 	xpon->burst_profile_programmed = false;
