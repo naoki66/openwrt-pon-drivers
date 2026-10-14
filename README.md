@@ -22,7 +22,7 @@ Work in progress. APIs may change substantially.
 | --- | --- |
 | GPON | ❓ |
 | XG-PON | ✅️ |
-| XGS-PON | ❓ |
+| XGS-PON | ✅️ |
 | EPON 1G/1G | ❓ |
 | 10G-EPON 10G/1G | ✅️ |
 | 10G-EPON 10G/10G | ❓ |
@@ -56,3 +56,20 @@ Notes / 备注:
   GPON 已实现 G.984 激活路径（MAC 启动、O1-O7 PLOAM 状态机、T-CONT/GEM 表、
   AES-128 密钥交换、硬件 Dying Gasp），参考厂商 `xpon_1g`（EN7581）；
   尚未真机验证；PLoam 口令因内核 identity 暂无口令属性而先报零。
+- XGS-PON: verified on hardware — the ONU reaches O5, completes
+  Request_Registration, and maps data paths against an XGS-PON OLT.
+  Activation previously stalled in O3 because several G.987.3-layer timing
+  constants that the vendor selects by `sysPonMode` were still at their
+  XG-PON values: the XGTC response time (`0x551` vs `0x1600`), the
+  equalization delay (XGS-PON needs `EqD << 2` because EqD counts upstream
+  bit periods), and a driver-invented cap that rejected profile overhead
+  fields above eight even though both wire fields are four bits wide.
+  The mode is selected by `airoha,default-line-mode` / netlink
+  (`active_mode`); the U-Boot `onu_type` bootarg is not used.
+  XGS-PON 已真机验证：对接 XGS-PON OLT 可达 O5、完成 Request_Registration
+  并建立数据通道。此前卡在 O3，原因是厂商按 `sysPonMode` 分叉的若干
+  G.987.3 层时序常量仍停留在 XG-PON 取值——XGTC 响应时间（`0x551` 对
+  `0x1600`）、均衡时延（EqD 以上行比特周期计数，XGS-PON 需 `<< 2`），
+  以及一处拒绝长度大于 8 的 profile 开销字段的自造上限（该字段本身是
+  4 bits、值域 0–15）。模式由 `airoha,default-line-mode` / netlink 的
+  `active_mode` 决定，不使用 U-Boot `onu_type` bootarg。
