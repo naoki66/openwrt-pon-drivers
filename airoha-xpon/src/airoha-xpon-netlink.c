@@ -151,6 +151,7 @@ static const struct nla_policy airoha_xpon_genl_policy[AIROHA_XPON_ATTR_MAX +
 	[AIROHA_XPON_ATTR_ACTIVE_MODE] = { .type = NLA_U8 },
 	[AIROHA_XPON_ATTR_IGMP_CONFIG] = { .type = NLA_NESTED },
 	[AIROHA_XPON_ATTR_IGMP_MVLAN] = { .type = NLA_NESTED },
+	[AIROHA_XPON_ATTR_IGMP_PPE] = { .type = NLA_NESTED },
 };
 
 /* ---- IGMP snooping genl handlers ---- */
@@ -317,6 +318,98 @@ static int airoha_xpon_genl_get_igmp_mvlan(struct sk_buff *skb,
 	return genlmsg_reply(reply, info);
 }
 
+/*
+ * Read back the PPE hardware multicast flow for one group address.
+ *
+ * Request: top-level IFINDEX plus a nested IGMP_PPE carrying PROTO + GRP.
+ * Reply:   nested IGMP_PPE carrying PPE_STATE + PPE_PORTMASK (+ PPE_INDEX).
+ *
+ * A missing flow is not an error: it is reported as STATE=ABSENT so that
+ * `airoha-ponctl igmp ppe <group>` can be used as a plain diagnostic in a
+ * script during bring-up.
+ */
+static int airoha_xpon_genl_get_igmp_ppe(struct sk_buff *skb,
+					 struct genl_info *info)
+{
+	struct nlattr *tb[XPON_IGMP_FWD_MAX + 1];
+	struct airoha_xpon *xpon;
+	struct sk_buff *reply;
+	struct nlattr *req, *ppe;
+	void *header;
+	const u8 *grp;
+	u8 proto;
+	u32 port_mask = 0;
+	int ret;
+
+	if (!info->attrs[AIROHA_XPON_ATTR_IFINDEX] ||
+	    !info->attrs[AIROHA_XPON_ATTR_IGMP_PPE])
+		return -EINVAL;
+
+	xpon = airoha_xpon_find_locked(genl_info_net(info),
+		nla_get_u32(info->attrs[AIROHA_XPON_ATTR_IFINDEX]));
+	if (!xpon || !xpon->igmp)
+		return -ENODEV;
+
+	req = info->attrs[AIROHA_XPON_ATTR_IGMP_PPE];
+	ret = nla_parse_nested(tb, XPON_IGMP_FWD_MAX, req, NULL, NULL);
+	if (ret)
+		return ret;
+	if (!tb[XPON_IGMP_FWD_PROTO] || !tb[XPON_IGMP_FWD_GRP])
+		return -EINVAL;
+
+	proto = nla_get_u8(tb[XPON_IGMP_FWD_PROTO]);
+	if (proto != 4 && proto != 6)
+		return -EINVAL;
+	if (nla_len(tb[XPON_IGMP_FWD_GRP]) != (proto == 4 ? 4 : 16))
+		return -EINVAL;
+	grp = nla_data(tb[XPON_IGMP_FWD_GRP]);
+
+	reply = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
+	if (!reply)
+		return -ENOMEM;
+	header = genlmsg_put_reply(reply, info, &airoha_xpon_genl_family, 0,
+				   AIROHA_XPON_CMD_GET_IGMP_PPE);
+	if (!header) {
+		nlmsg_free(reply);
+		return -EMSGSIZE;
+	}
+
+	ppe = nla_nest_start(reply, AIROHA_XPON_ATTR_IGMP_PPE);
+	if (!ppe) {
+		genlmsg_cancel(reply, header);
+		nlmsg_free(reply);
+		return -EMSGSIZE;
+	}
+
+	ret = airoha_xpon_igmp_get_ppe(xpon->igmp, proto, grp, &port_mask);
+	if (ret == -ENOENT) {
+		if (nla_put_u8(reply, XPON_IGMP_FWD_PPE_STATE,
+			       XPON_IGMP_PPE_ABSENT))
+			goto nla_fail;
+	} else if (ret) {
+		genlmsg_cancel(reply, header);
+		nlmsg_free(reply);
+		return ret;
+	} else {
+		u8 state = port_mask ? XPON_IGMP_PPE_PRESENT
+				     : XPON_IGMP_PPE_PROBED;
+
+		if (nla_put_u8(reply, XPON_IGMP_FWD_PPE_STATE, state))
+			goto nla_fail;
+		if (nla_put_u32(reply, XPON_IGMP_FWD_PPE_PORTMASK, port_mask))
+			goto nla_fail;
+	}
+	nla_nest_end(reply, ppe);
+
+	genlmsg_end(reply, header);
+	return genlmsg_reply(reply, info);
+
+nla_fail:
+	genlmsg_cancel(reply, header);
+	nlmsg_free(reply);
+	return -EMSGSIZE;
+}
+
 static const struct genl_small_ops airoha_xpon_genl_ops[] = {
 	{
 		.cmd = AIROHA_XPON_CMD_GET_STATUS,
@@ -352,6 +445,10 @@ static const struct genl_small_ops airoha_xpon_genl_ops[] = {
 	{
 		.cmd = AIROHA_XPON_CMD_GET_IGMP_MVLAN,
 		.doit = airoha_xpon_genl_get_igmp_mvlan,
+	},
+	{
+		.cmd = AIROHA_XPON_CMD_GET_IGMP_PPE,
+		.doit = airoha_xpon_genl_get_igmp_ppe,
 	},
 };
 

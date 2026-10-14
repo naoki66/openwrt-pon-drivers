@@ -24,6 +24,7 @@ enum airoha_xpon_genl_command {
 	AIROHA_XPON_CMD_GET_IGMP_FWD,
 	AIROHA_XPON_CMD_SET_IGMP_MVLAN,
 	AIROHA_XPON_CMD_GET_IGMP_MVLAN,
+	AIROHA_XPON_CMD_GET_IGMP_PPE,
 };
 
 enum airoha_xpon_genl_attribute {
@@ -39,6 +40,7 @@ enum airoha_xpon_genl_attribute {
 	AIROHA_XPON_ATTR_IGMP_CONFIG,
 	AIROHA_XPON_ATTR_IGMP_FWD,
 	AIROHA_XPON_ATTR_IGMP_MVLAN,
+	AIROHA_XPON_ATTR_IGMP_PPE,
 	__AIROHA_XPON_ATTR_MAX,
 };
 
@@ -129,8 +131,12 @@ enum airoha_xpon_igmp_cfg_attr {
 };
 #define XPON_IGMP_CFG_MAX (__XPON_IGMP_CFG_MAX - 1)
 
-/* IGMP forwarding table dump attributes (nested under
- * AIROHA_XPON_ATTR_IGMP_FWD).
+/* Forwarding-table dump attributes (nested under AIROHA_XPON_ATTR_IGMP_FWD).
+ *
+ * PROTO / GRP / PPE_* are also reused as the nested contents of
+ * AIROHA_XPON_ATTR_IGMP_PPE: the caller sends { PROTO, GRP } to look up the
+ * hardware flow for a group, and the kernel answers with { PPE_STATE,
+ * PPE_PORTMASK, PPE_INDEX }.
  */
 enum airoha_xpon_igmp_fwd_attr {
 	XPON_IGMP_FWD_UNSPEC,
@@ -141,9 +147,20 @@ enum airoha_xpon_igmp_fwd_attr {
 	XPON_IGMP_FWD_VID,
 	XPON_IGMP_FWD_VER,
 	XPON_IGMP_FWD_GRP,
+	XPON_IGMP_FWD_PPE_INDEX,	/* s32: FOE index, -1 when absent */
+	XPON_IGMP_FWD_PPE_PORTMASK,	/* u32: PPE port bitmap */
+	XPON_IGMP_FWD_PPE_STATE,	/* u8: XPON_IGMP_PPE_* */
 	__XPON_IGMP_FWD_MAX,
 };
 #define XPON_IGMP_FWD_MAX (__XPON_IGMP_FWD_MAX - 1)
+
+/* PPE flow lookup outcomes.  PROBED means the entry exists in the PPE but
+ * currently aggregates no ports, which is the visible signature of a flow
+ * that hardware-offloaded but that no station subscribed to.
+ */
+#define XPON_IGMP_PPE_ABSENT	0
+#define XPON_IGMP_PPE_PRESENT	1
+#define XPON_IGMP_PPE_PROBED	2
 
 /* MVLAN entry management attributes (nested under
  * AIROHA_XPON_ATTR_IGMP_MVLAN).  SET takes OP + VID; COMMIT takes

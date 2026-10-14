@@ -531,6 +531,55 @@ static void igmp_hw_clear_all(struct airoha_xpon_igmp *igmp)
 #endif
 }
 
+/*
+ * Read back the PPE flow that corresponds to a multicast group.  This is the
+ * only way to tell "the join was filtered out" from "the join was accepted but
+ * the packet was served by the CPU slow path", because a flow that was never
+ * offloaded still delivers packets.  Without this probe the acceptance test
+ * degenerates to "did the station see the stream", which passes even when the
+ * filter is broken.
+ *
+ * airoha_ppe_mc_get_portmask() keys the lookup on the derived multicast MAC
+ * only (see airoha_ppe_mc_match() in the provider patch): proto, VLAN count
+ * and TCI are not part of the match.  The probe therefore only needs the
+ * group address, which is why the userspace caller does not have to know the
+ * VLAN the flow was programmed with.
+ *
+ * Returns -ENODEV when the driver was built without the PPE compat provider.
+ */
+int airoha_xpon_igmp_get_ppe(struct airoha_xpon_igmp *igmp, u8 proto,
+			     const u8 *grp, u32 *port_mask_out)
+{
+#if XPON_IGMP_HAS_PPE_MC
+	struct airoha_ppe_mc_info info;
+	int alen = (proto == 4) ? 4 : 16;
+	int ret;
+
+	if (!igmp || !grp || !port_mask_out)
+		return -EINVAL;
+	if (proto != 4 && proto != 6)
+		return -EINVAL;
+
+	memset(&info, 0, sizeof(info));
+	info.proto = (proto == 4) ? AIROHA_PPE_MC_PROTO_IPV4 :
+				    AIROHA_PPE_MC_PROTO_IPV6;
+	memcpy(info.grp_addr, grp, alen);
+	/*
+	 * orig_dev is only consulted by the subscribe/local helpers, not by
+	 * the lookup, so it stays NULL here.
+	 */
+
+	ret = airoha_ppe_mc_get_portmask(&info, 0xffff);
+	if (ret < 0)
+		return ret;
+
+	*port_mask_out = (u32)ret;
+	return 0;
+#else
+	return -ENODEV;
+#endif
+}
+
 static void igmp_hw_update_work(struct work_struct *work)
 {
 	struct airoha_xpon_igmp *igmp =

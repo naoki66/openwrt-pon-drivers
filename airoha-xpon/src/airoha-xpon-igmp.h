@@ -242,6 +242,19 @@ int airoha_xpon_igmp_set_mvlan(struct airoha_xpon_igmp *igmp,
 			       struct genl_info *info);
 int airoha_xpon_igmp_get_mvlan(struct airoha_xpon_igmp *igmp,
 			       struct sk_buff *reply);
-int airoha_xpon_igmp_get_fwdtable(struct airoha_xpon_igmp *igmp,				  struct sk_buff *reply);
+int airoha_xpon_igmp_get_fwdtable(struct airoha_xpon_igmp *igmp,
+				  struct sk_buff *reply);
+
+/*
+ * Read back the hardware multicast flow for a group address.
+ *
+ * The PPE provider matches flows on the derived multicast MAC only, so the
+ * caller needs just proto + group; the programmed VLAN is deliberately not
+ * part of the key.  Returns 0 and stores the PPE port mask in
+ * @port_mask_out, -ENOENT when no flow is installed, -ENODEV when the
+ * platform has no PPE provider.
+ */
+int airoha_xpon_igmp_get_ppe(struct airoha_xpon_igmp *igmp, u8 proto,
+			     const u8 *grp, u32 *port_mask_out);
 
 #endif /* _AIROHA_XPON_IGMP_H_ */
