@@ -57,7 +57,13 @@ hint: no PPE flow; the group is not hardware-offloaded
 
 > **前置条件**：PPE 提供者由 `CONFIG_AIROHA_PON_COMPAT` 门控
 > （`920-xg2010g-pon-20-net-airoha-gate-pon-compatibility.patch`，为 XR1710G 隔离而设）。
+> 它**不是**在子目标 config 里手写的，而是由 `airoha-xpon` 包自己声明
+> （`KCONFIG:=CONFIG_AIROHA_PON_COMPAT=y`）：只有真正装了 xPON 的板子才会选中它，
+> 非 PON 板不装这个包，符号自然保持关闭，隔离语义不变。
 > 该配置关闭的板子上 `get_ppe` 返回 `-ENODEV`，CLI 会明确提示，而不是伪造一个 `absent`。
+>
+> 若换成别的构建方式（不走 `airoha-xpon` 包），需要自己在该板的内核 config 里
+> 写上 `CONFIG_AIROHA_PON_COMPAT=y`，否则 `igmp ppe` 只会返回 ENODEV。
 
 `igmp mvlan` 输出示例：
 
