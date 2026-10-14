@@ -148,6 +148,19 @@ struct airoha_xpon_igmp_mvlan {
 	u8	port_mask;	/* bitmap of bound ports */
 };
 
+/*
+ * MVLAN filter verdict, returned by igmp_mvlan_verdict().  The tri-state is
+ * what lets the caller account an explicit deny separately from the
+ * "empty table" fail-open pass, which is otherwise indistinguishable from an
+ * ordinary allow when only a bool is returned.
+ */
+enum airoha_xpon_igmp_mvlan_verdict {
+	XPON_MVLAN_ALLOW = 0,		/* vid listed in a non-empty table */
+	XPON_MVLAN_ALLOW_NOFILTER,	/* mvlan off, or table empty (fail-open) */
+	XPON_MVLAN_ALLOW_LINKLOCAL,	/* 224.0.0.0/24 protocol exemption */
+	XPON_MVLAN_DENY,		/* vid not listed in a non-empty table */
+};
+
 /* IGMP snooping module state */
 struct airoha_xpon_igmp {
 	struct airoha_xpon	*xpon;
@@ -161,6 +174,29 @@ struct airoha_xpon_igmp {
 	bool	fast_leave;
 	bool	igmpv1_discard;
 	u8	debug_level;
+
+	/*
+	 * MVLAN strict mode.  Default false keeps the historical fail-open
+	 * semantics ("empty table = no filter").  Setting it true flips the
+	 * empty-table case to deny-all, which is what a production IPTV
+	 * deployment wants but which would brick multicast on an upgrade if
+	 * the control plane happened to start after the first join.
+	 */
+	bool	mvlan_strict;
+	/*
+	 * Accept vid 0 (untagged) as a filterable value.  On this platform
+	 * vid 0 is not an error: a fully-routed ONU with an IGMP proxy hands
+	 * multicast to the LAN untagged, and igmp_parse_vlan() reports 0 for
+	 * it.  Rejecting 0 would make that topology impossible to whitelist,
+	 * so the default is to accept it.
+	 */
+	bool	mvlan_allow_untagged;
+
+	/* MVLAN accounting (atomic: written from the RX softirq path) */
+	atomic64_t	mvlan_allow_cnt;
+	atomic64_t	mvlan_deny_cnt;
+	atomic64_t	mvlan_ll_exempt_cnt;
+	atomic64_t	mvlan_commit_cnt;
 
 	/* Forwarding table */
 	struct list_head	fwd_table;
@@ -206,7 +242,6 @@ int airoha_xpon_igmp_set_mvlan(struct airoha_xpon_igmp *igmp,
 			       struct genl_info *info);
 int airoha_xpon_igmp_get_mvlan(struct airoha_xpon_igmp *igmp,
 			       struct sk_buff *reply);
-int airoha_xpon_igmp_get_fwdtable(struct airoha_xpon_igmp *igmp,
-				  struct sk_buff *reply);
+int airoha_xpon_igmp_get_fwdtable(struct airoha_xpon_igmp *igmp,				  struct sk_buff *reply);
 
 #endif /* _AIROHA_XPON_IGMP_H_ */

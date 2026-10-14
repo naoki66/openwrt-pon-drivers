@@ -124,6 +124,7 @@ enum airoha_xpon_igmp_cfg_attr {
 	XPON_IGMP_CFG_FAST_LEAVE,
 	XPON_IGMP_CFG_MVLAN,
 	XPON_IGMP_CFG_FWD_COUNT,
+	XPON_IGMP_CFG_MVLAN_STRICT,
 	__XPON_IGMP_CFG_MAX,
 };
 #define XPON_IGMP_CFG_MAX (__XPON_IGMP_CFG_MAX - 1)
@@ -145,8 +146,9 @@ enum airoha_xpon_igmp_fwd_attr {
 #define XPON_IGMP_FWD_MAX (__XPON_IGMP_FWD_MAX - 1)
 
 /* MVLAN entry management attributes (nested under
- * AIROHA_XPON_ATTR_IGMP_MVLAN).  SET takes OP + VID; GET dumps
- * an ENTRY per configured MVLAN.
+ * AIROHA_XPON_ATTR_IGMP_MVLAN).  SET takes OP + VID; COMMIT takes
+ * COMMIT_ENABLE + a VIDS array and applies the whole whitelist atomically.
+ * GET dumps an ENTRY per configured MVLAN plus the aggregate state.
  */
 enum airoha_xpon_igmp_mvlan_attr {
 	XPON_IGMP_MVLAN_UNSPEC,
@@ -154,11 +156,22 @@ enum airoha_xpon_igmp_mvlan_attr {
 	XPON_IGMP_MVLAN_VID,		/* u16: service VLAN ID */
 	XPON_IGMP_MVLAN_ENTRY,		/* nested (GET reply only) */
 	XPON_IGMP_MVLAN_PORT_MASK,	/* u8: bound UNI port bitmap */
+	XPON_IGMP_MVLAN_ENABLED,	/* u8: mvlan enabled (GET / COMMIT) */
+	XPON_IGMP_MVLAN_STRICT,		/* u8: fail-open vs deny-all */
+	XPON_IGMP_MVLAN_ALLOW_UNTAGGED,	/* u8: accept vid 0 */
+	XPON_IGMP_MVLAN_COUNT,		/* u32: entries currently valid */
+	XPON_IGMP_MVLAN_VIDS,		/* u16[]: COMMIT payload */
+	XPON_IGMP_MVLAN_VIDS_LEN,	/* u16: COMMIT entry count */
+	XPON_IGMP_MVLAN_ALLOW_CNT,	/* u64: RX allow counter */
+	XPON_IGMP_MVLAN_DENY_CNT,	/* u64: RX deny counter */
+	XPON_IGMP_MVLAN_LL_EXEMPT_CNT,	/* u64: link-local exemptions */
+	XPON_IGMP_MVLAN_COMMIT_CNT,	/* u64: successful commits */
 	__XPON_IGMP_MVLAN_MAX,
 };
 #define XPON_IGMP_MVLAN_MAX (__XPON_IGMP_MVLAN_MAX - 1)
 
 #define AIROHA_XPON_IGMP_MVLAN_OP_ADD	1
 #define AIROHA_XPON_IGMP_MVLAN_OP_DEL	2
+#define AIROHA_XPON_IGMP_MVLAN_OP_COMMIT 3
 
 #endif /* _AIROHA_XPON_NETLINK_H_ */

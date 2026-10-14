@@ -18,6 +18,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
+#include <linux/atomic.h>
 #include <linux/list.h>
 #include <linux/spinlock.h>
 #include <linux/timer.h>
@@ -193,30 +194,145 @@ static void igmp_fwd_del_locked(struct airoha_xpon_igmp *igmp,
  * An empty table means "no filter" (allow all), so enabling mvlan without
  * configuring any entries is safe.  Mirrors xpon_ani_pass_mvlan() in the
  * vendor SDK xpon_igmp_core.c.
+ *
+ * Callers must hold fwd_lock.  The public entry point is
+ * igmp_mvlan_verdict(), which adds the link-local exemption and the
+ * accounting on top of this locked core.
  */
-static bool igmp_mvlan_find(struct airoha_xpon_igmp *igmp, u16 vid)
+static bool igmp_mvlan_has_entry_locked(struct airoha_xpon_igmp *igmp)
 {
 	int i;
-	bool has_entry = false;
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++)
+		if (igmp->mvlan[i].valid)
+			return true;
+	return false;
+}
+
+static unsigned int igmp_mvlan_count_locked(struct airoha_xpon_igmp *igmp)
+{
+	unsigned int n = 0;
+	int i;
+
+	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++)
+		if (igmp->mvlan[i].valid)
+			n++;
+	return n;
+}
+
+static enum airoha_xpon_igmp_mvlan_verdict
+igmp_mvlan_lookup_locked(struct airoha_xpon_igmp *igmp, u16 vid)
+{
+	int i;
 
 	if (!igmp->mvlan_enabled)
-		return true;
+		return XPON_MVLAN_ALLOW_NOFILTER;
 
 	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
-		if (igmp->mvlan[i].valid) {
-			has_entry = true;
-			if (igmp->mvlan[i].mvlan_id == vid)
-				return true;
-		}
+		if (!igmp->mvlan[i].valid)
+			continue;
+		if (igmp->mvlan[i].mvlan_id == vid)
+			return XPON_MVLAN_ALLOW;
+		/*
+		 * A non-empty table was seen, so the fail-open default no
+		 * longer applies; keep scanning for an exact match.
+		 */
 	}
 
-	/* Empty table = no filter (safe default). */
-	return !has_entry;
+	/*
+	 * Empty table = fail-open.  mvlan_strict is the explicit branch that
+	 * turns this into deny-all; it is off by default so the semantics in
+	 * the comment above are unchanged unless an operator opts in.
+	 */
+	if (!igmp_mvlan_has_entry_locked(igmp))
+		return igmp->mvlan_strict ? XPON_MVLAN_DENY
+					  : XPON_MVLAN_ALLOW_NOFILTER;
+
+	return XPON_MVLAN_DENY;
+}
+
+/*
+ * 224.0.0.0/24 is the link-local block: IGMP queries (224.0.0.1), VRRP
+ * (224.0.0.18), mDNS (224.0.0.251), SSDP and friends.  These are TTL=1
+ * protocol traffic that never leaves the segment and is not part of any
+ * IPTV service VLAN.  Denying them once the table becomes non-empty breaks
+ * discovery protocols, which is a symptom operators report as "the whitelist
+ * works but DLNA/AirPlay died".
+ *
+ * Note this exempts the *join*, i.e. the forwarding entry still gets created
+ * for such a group.  Data frames never reach this hook (it only inspects
+ * IGMP/MLD control messages), so there is nothing else to exempt.
+ */
+static bool igmp_mvlan_linklocal_exempt(__be32 daddr)
+{
+	return (ntohl(daddr) & 0xffffff00U) == 0xe0000000U;
+}
+
+/*
+ * IPv6 counterpart: ff02::/16 is the link-local scope block (all-nodes
+ * ff02::1, all-routers ff02::2, MLDv2 router alerts ff02::16).  Same
+ * reasoning as the IPv4 case -- TTL=1 protocol traffic, not service
+ * multicast.  ff01::/16 (interface-local) is included since it is likewise
+ * never forwarded off the link.
+ */
+static bool igmp_mvlan_linklocal_exempt6(const struct in6_addr *daddr)
+{
+	return daddr->s6_addr[0] == 0xff &&
+	       (daddr->s6_addr[1] & 0x0f) <= 0x02;
+}
+
+/*
+ * Filter entry point used by the forwarding path.  Callers must hold
+ * fwd_lock.  grp is the multicast destination in network order for IPv4
+ * (4 bytes) and is ignored for IPv6, whose link-local exemption is handled
+ * by the caller before calling in.
+ */
+static bool igmp_mvlan_allow_locked(struct airoha_xpon_igmp *igmp, u16 vid,
+				    const u8 *grp, int alen)
+{
+	enum airoha_xpon_igmp_mvlan_verdict verdict;
+
+	if (alen == 4 && grp && igmp_mvlan_linklocal_exempt(
+			*(const __be32 *)grp)) {
+		atomic64_inc(&igmp->mvlan_ll_exempt_cnt);
+		return true;
+	}
+	/* IPv6 link-local scope: joined groups still get a forwarding entry. */
+	if (alen == 16 && grp && igmp_mvlan_linklocal_exempt6(
+			(const struct in6_addr *)grp)) {
+		atomic64_inc(&igmp->mvlan_ll_exempt_cnt);
+		return true;
+	}
+
+	verdict = igmp_mvlan_lookup_locked(igmp, vid);
+
+	switch (verdict) {
+	case XPON_MVLAN_ALLOW:
+	case XPON_MVLAN_ALLOW_LINKLOCAL:
+		atomic64_inc(&igmp->mvlan_allow_cnt);
+		return true;
+	case XPON_MVLAN_ALLOW_NOFILTER:
+		/* Not a filter decision; leave the counters alone. */
+		return true;
+	case XPON_MVLAN_DENY:
+	default:
+		atomic64_inc(&igmp->mvlan_deny_cnt);
+		dev_info_ratelimited(igmp->xpon->dev,
+			"igmp: mvlan deny vid=%u enabled=%u strict=%u entries=%u\n",
+			vid, igmp->mvlan_enabled, igmp->mvlan_strict,
+			igmp_mvlan_count_locked(igmp));
+		return false;
+	}
 }
 
 static int igmp_mvlan_add(struct airoha_xpon_igmp *igmp, u16 vid)
 {
 	int i;
+
+	if (vid > 4094)
+		return -ERANGE;
+	if (vid == 0 && !igmp->mvlan_allow_untagged)
+		return -ERANGE;
 
 	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
 		if (igmp->mvlan[i].valid && igmp->mvlan[i].mvlan_id == vid)
@@ -257,6 +373,58 @@ static void igmp_mvlan_clear(struct airoha_xpon_igmp *igmp)
 		igmp->mvlan[i].valid = false;
 }
 
+/*
+ * Atomic programme: fill the table, and only once every entry is in place
+ * raise mvlan_enabled.  Doing it in one step removes the flip window where
+ * "enabled but table still empty" (fail-open) and "table filled but not yet
+ * enabled" (no filter) both let every VLAN through.  A caller that did
+ * "set --mvlan 1" and then "add 45" in two round trips exposed exactly that
+ * gap, tens of milliseconds wide on a slow control plane.
+ *
+ * On failure nothing is applied and the previous table is restored, so a
+ * partial commit never leaves a half-configured whitelist live.
+ */
+static int igmp_mvlan_commit(struct airoha_xpon_igmp *igmp,
+			     const u16 *vids, int n, bool enable)
+{
+	struct airoha_xpon_igmp_mvlan saved[AIROHA_XPON_IGMP_MAX_MVLAN];
+	unsigned int i;
+	int ret = 0;
+
+	if (n > AIROHA_XPON_IGMP_MAX_MVLAN)
+		return -ENOSPC;
+
+	memcpy(saved, igmp->mvlan, sizeof(saved));
+	igmp_mvlan_clear(igmp);
+
+	/*
+	 * Validate every entry before touching the table so a bad vid in the
+	 * middle of the list cannot leave a half-filled whitelist, which
+	 * would silently deny the VLANs that were never reached.
+	 */
+	for (i = 0; i < n; i++) {
+		if (vids[i] > 4094 ||
+		    (vids[i] == 0 && !igmp->mvlan_allow_untagged)) {
+			ret = -ERANGE;
+			goto rollback;
+		}
+	}
+
+	for (i = 0; i < n; i++) {
+		ret = igmp_mvlan_add(igmp, vids[i]);
+		if (ret)
+			goto rollback;
+	}
+
+	igmp->mvlan_enabled = enable;
+	atomic64_inc(&igmp->mvlan_commit_cnt);
+	return 0;
+
+rollback:
+	memcpy(igmp->mvlan, saved, sizeof(saved));
+	return ret;
+}
+
 static struct airoha_xpon_igmp_fwd *
 igmp_fwd_add_locked(struct airoha_xpon_igmp *igmp, u8 proto, u8 igmp_ver,
 		    u8 port, u16 vid, const u8 *grp, const u8 *src,
@@ -266,7 +434,7 @@ igmp_fwd_add_locked(struct airoha_xpon_igmp *igmp, u8 proto, u8 igmp_ver,
 	int alen = (proto == 4) ? 4 : 16;
 
 
-	if (!igmp_mvlan_find(igmp, vid)) {
+	if (!igmp_mvlan_allow_locked(igmp, vid, grp, alen)) {
 		igmp_dbg(igmp, IGMP_DBG_TRACE,
 			 "mvlan: vid %u not in mvlan table, ignoring join\n", vid);
 		return NULL;
@@ -1051,6 +1219,8 @@ int airoha_xpon_igmp_get_config(struct airoha_xpon_igmp *igmp,
 	       nla_put_u8(reply, XPON_IGMP_CFG_MLD, igmp->mld_snooping) ?:
 	       nla_put_u8(reply, XPON_IGMP_CFG_FAST_LEAVE, igmp->fast_leave) ?:
 	       nla_put_u8(reply, XPON_IGMP_CFG_MVLAN, igmp->mvlan_enabled) ?:
+	       nla_put_u8(reply, XPON_IGMP_CFG_MVLAN_STRICT,
+			  igmp->mvlan_strict) ?:
 	       nla_put_u32(reply, XPON_IGMP_CFG_FWD_COUNT, igmp->fwd_count);
 }
 
@@ -1063,6 +1233,7 @@ int airoha_xpon_igmp_set_config(struct airoha_xpon_igmp *igmp,
 		[XPON_IGMP_CFG_MLD]		= { .type = NLA_U8 },
 		[XPON_IGMP_CFG_FAST_LEAVE]	= { .type = NLA_U8 },
 		[XPON_IGMP_CFG_MVLAN]		= { .type = NLA_U8 },
+		[XPON_IGMP_CFG_MVLAN_STRICT]	= { .type = NLA_U8 },
 	};
 	struct nlattr *na = info->attrs[AIROHA_XPON_ATTR_IGMP_CONFIG];
 	struct nlattr *tb[XPON_IGMP_CFG_MAX + 1];
@@ -1102,24 +1273,40 @@ int airoha_xpon_igmp_set_config(struct airoha_xpon_igmp *igmp,
 	if (tb[XPON_IGMP_CFG_MVLAN])
 		igmp->mvlan_enabled = nla_get_u8(tb[XPON_IGMP_CFG_MVLAN]);
 
+	if (tb[XPON_IGMP_CFG_MVLAN_STRICT])
+		igmp->mvlan_strict = nla_get_u8(tb[XPON_IGMP_CFG_MVLAN_STRICT]);
+
 	return 0;
 }
 
 /* ---- Netlink MVLAN entry management ---- */
 
+static const struct nla_policy airoha_xpon_mvlan_policy[XPON_IGMP_MVLAN_MAX + 1] = {
+	[XPON_IGMP_MVLAN_OP]	= NLA_POLICY_RANGE(NLA_U8,
+				AIROHA_XPON_IGMP_MVLAN_OP_ADD,
+				AIROHA_XPON_IGMP_MVLAN_OP_COMMIT),
+	[XPON_IGMP_MVLAN_VID]	= { .type = NLA_U16 },
+	[XPON_IGMP_MVLAN_ENABLED] = { .type = NLA_U8 },
+	[XPON_IGMP_MVLAN_STRICT] = { .type = NLA_U8 },
+	[XPON_IGMP_MVLAN_ALLOW_UNTAGGED] = { .type = NLA_U8 },
+	[XPON_IGMP_MVLAN_VIDS]	= { .type = NLA_BINARY,
+				    .len = AIROHA_XPON_IGMP_MAX_MVLAN * sizeof(u16) },
+	[XPON_IGMP_MVLAN_VIDS_LEN] = { .type = NLA_U16 },
+};
+
+/*
+ * The vid=0 case is deliberately not range-checked here (unlike the plain
+ * ADD/DEL path, which rejects it when !mvlan_allow_untagged) because the
+ * accept/reject decision depends on runtime state.  igmp_mvlan_commit()
+ * and igmp_mvlan_add() enforce it under the lock instead.
+ */
+
 int airoha_xpon_igmp_set_mvlan(struct airoha_xpon_igmp *igmp,
 			       struct genl_info *info)
 {
-	static const struct nla_policy mv_policy[XPON_IGMP_MVLAN_MAX + 1] = {
-		[XPON_IGMP_MVLAN_OP]	= NLA_POLICY_RANGE(NLA_U8,
-					AIROHA_XPON_IGMP_MVLAN_OP_ADD,
-					AIROHA_XPON_IGMP_MVLAN_OP_DEL),
-		[XPON_IGMP_MVLAN_VID]	= NLA_POLICY_RANGE(NLA_U16, 1, 4094),
-	};
 	struct nlattr *na = info->attrs[AIROHA_XPON_ATTR_IGMP_MVLAN];
 	struct nlattr *tb[XPON_IGMP_MVLAN_MAX + 1];
 	u8 op;
-	u16 vid;
 	int ret;
 
 	if (!igmp)
@@ -1127,22 +1314,56 @@ int airoha_xpon_igmp_set_mvlan(struct airoha_xpon_igmp *igmp,
 	if (!na)
 		return -EINVAL;
 
-	ret = nla_parse_nested(tb, XPON_IGMP_MVLAN_MAX, na, mv_policy, NULL);
+	ret = nla_parse_nested(tb, XPON_IGMP_MVLAN_MAX, na,
+			       airoha_xpon_mvlan_policy, NULL);
 	if (ret)
 		return ret;
 
-	if (!tb[XPON_IGMP_MVLAN_OP] || !tb[XPON_IGMP_MVLAN_VID])
+	if (!tb[XPON_IGMP_MVLAN_OP])
+		return -EINVAL;
+	op = nla_get_u8(tb[XPON_IGMP_MVLAN_OP]);
+
+	if (op == AIROHA_XPON_IGMP_MVLAN_OP_COMMIT) {
+		const u16 *vids = NULL;
+		int n = 0;
+		bool enable;
+
+		if (!tb[XPON_IGMP_MVLAN_ENABLED])
+			return -EINVAL;
+		enable = nla_get_u8(tb[XPON_IGMP_MVLAN_ENABLED]) != 0;
+
+		if (tb[XPON_IGMP_MVLAN_VIDS]) {
+			const void *data = nla_data(tb[XPON_IGMP_MVLAN_VIDS]);
+			int len = nla_len(tb[XPON_IGMP_MVLAN_VIDS]);
+
+			if (len % sizeof(u16))
+				return -EINVAL;
+			vids = data;
+			n = len / sizeof(u16);
+		}
+
+		spin_lock_bh(&igmp->fwd_lock);
+		ret = igmp_mvlan_commit(igmp, vids, n, enable);
+		spin_unlock_bh(&igmp->fwd_lock);
+
+		if (!ret)
+			igmp_hw_schedule_flush(igmp);
+		return ret;
+	}
+
+	if (!tb[XPON_IGMP_MVLAN_VID])
 		return -EINVAL;
 
-	op = nla_get_u8(tb[XPON_IGMP_MVLAN_OP]);
-	vid = nla_get_u16(tb[XPON_IGMP_MVLAN_VID]);
+	{
+		u16 vid = nla_get_u16(tb[XPON_IGMP_MVLAN_VID]);
 
-	spin_lock_bh(&igmp->fwd_lock);
-	if (op == AIROHA_XPON_IGMP_MVLAN_OP_ADD)
-		ret = igmp_mvlan_add(igmp, vid);
-	else
-		ret = igmp_mvlan_del(igmp, vid);
-	spin_unlock_bh(&igmp->fwd_lock);
+		spin_lock_bh(&igmp->fwd_lock);
+		if (op == AIROHA_XPON_IGMP_MVLAN_OP_ADD)
+			ret = igmp_mvlan_add(igmp, vid);
+		else
+			ret = igmp_mvlan_del(igmp, vid);
+		spin_unlock_bh(&igmp->fwd_lock);
+	}
 
 	if (!ret)
 		igmp_hw_schedule_flush(igmp);
@@ -1160,6 +1381,30 @@ int airoha_xpon_igmp_get_mvlan(struct airoha_xpon_igmp *igmp,
 		return -EINVAL;
 
 	spin_lock_bh(&igmp->fwd_lock);
+
+	ret = nla_put_u8(reply, XPON_IGMP_MVLAN_ENABLED,
+			 igmp->mvlan_enabled) ?:
+	      nla_put_u8(reply, XPON_IGMP_MVLAN_STRICT,
+			 igmp->mvlan_strict) ?:
+	      nla_put_u8(reply, XPON_IGMP_MVLAN_ALLOW_UNTAGGED,
+			 igmp->mvlan_allow_untagged) ?:
+	      nla_put_u32(reply, XPON_IGMP_MVLAN_COUNT,
+			  igmp_mvlan_count_locked(igmp)) ?:
+	      nla_put_u64_64bit(reply, XPON_IGMP_MVLAN_ALLOW_CNT,
+				atomic64_read(&igmp->mvlan_allow_cnt),
+				XPON_IGMP_MVLAN_UNSPEC) ?:
+	      nla_put_u64_64bit(reply, XPON_IGMP_MVLAN_DENY_CNT,
+				atomic64_read(&igmp->mvlan_deny_cnt),
+				XPON_IGMP_MVLAN_UNSPEC) ?:
+	      nla_put_u64_64bit(reply, XPON_IGMP_MVLAN_LL_EXEMPT_CNT,
+				atomic64_read(&igmp->mvlan_ll_exempt_cnt),
+				XPON_IGMP_MVLAN_UNSPEC) ?:
+	      nla_put_u64_64bit(reply, XPON_IGMP_MVLAN_COMMIT_CNT,
+				atomic64_read(&igmp->mvlan_commit_cnt),
+				XPON_IGMP_MVLAN_UNSPEC);
+	if (ret)
+		goto out;
+
 	for (i = 0; i < AIROHA_XPON_IGMP_MAX_MVLAN; i++) {
 		struct nlattr *entry;
 
@@ -1251,7 +1496,14 @@ int airoha_xpon_igmp_create(struct airoha_xpon *xpon,
 	igmp->snooping = false;
 	igmp->mld_snooping = false;
 	igmp->mvlan_enabled = false;
+	/* Fail-open by default; see the mvlan_strict comment in igmp.h. */
+	igmp->mvlan_strict = false;
+	igmp->mvlan_allow_untagged = true;
 	igmp_mvlan_clear(igmp);
+	atomic64_set(&igmp->mvlan_allow_cnt, 0);
+	atomic64_set(&igmp->mvlan_deny_cnt, 0);
+	atomic64_set(&igmp->mvlan_ll_exempt_cnt, 0);
+	atomic64_set(&igmp->mvlan_commit_cnt, 0);
 	igmp->fast_leave = false;
 	igmp->debug_level = IGMP_DBG_ERROR;
 
