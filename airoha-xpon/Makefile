@@ -17,7 +17,7 @@ define KernelPackage/airoha-xpon
   DEPENDS:=@(TARGET_airoha_an7581||TARGET_airoha_an7583) +kmod-airoha-pon-frontend +@KERNEL_PACKAGE_kmod-airoha-eth
   FILES:=$(PKG_BUILD_DIR)/airoha-xpon.ko
   AUTOLOAD:=$(call AutoProbe,airoha-xpon)
-  KCONFIG:=
+  KCONFIG:=CONFIG_AIROHA_PON_COMPAT=y
 endef
 
 define KernelPackage/airoha-xpon/description
