@@ -139,10 +139,12 @@ int airoha_xpon_gpon_prepare(struct airoha_xpon *xpon)
 	                  AIROHA_SCU_PON_MAC_RESET);
 	udelay(1);
 
-	/* The 1.25G GEPON PHY block selects GPON with GPON_MODE set. */
-	airoha_pon_phy_update_bits(xpon, AIROHA_GEPON_PHYSET10,
-	                           AIROHA_GEPON_GPON_MODE,
-	                           AIROHA_GEPON_GPON_MODE);
+	/*
+	 * GEPON_PHYSET10 is deliberately not programmed here. The 1.25G GEPON
+	 * PHY block only accepts writes after the XPON PHY top reset, which
+	 * gpon_start_rx() runs before its first GEPON access
+	 * (vendor order: xPON_Phy_Reset() then en7581_gepon_phy_dev_init()).
+	 */
 	xpon->lifecycle = AIROHA_XPON_WAIT_OPTICAL_SIGNAL;
 
 	return 0;
@@ -157,6 +159,20 @@ int airoha_xpon_gpon_start_rx(struct airoha_xpon *xpon)
 	if (retrain) {
 		ret = airoha_pcs_pon_retrain_rx(xpon->pcs);
 	} else {
+		/*
+		 * Vendor PON_SET_PHY_SCU_RST (en7581.c): re-initializing the XPON
+		 * PHY starts with xPON_Phy_Reset(), i.e. the SCU PHY top reset.
+		 * That reset restores the PHY defaults, so GPON_MODE is programmed
+		 * again right after it and before any other GEPON access, matching
+		 * en7581_gepon_phy_dev_init().
+		 */
+		ret = airoha_pcs_pon_phy_top_reset(xpon->pcs);
+		if (ret)
+			dev_warn(xpon->dev, "XPON PHY top reset failed: %d\n",
+			         ret);
+		airoha_pon_phy_update_bits(xpon, AIROHA_GEPON_PHYSET10,
+		                           AIROHA_GEPON_GPON_MODE,
+		                           AIROHA_GEPON_GPON_MODE);
 		ret = airoha_pcs_pon_config_rx(
 			xpon->pcs, pcs_mode, xpon->frontend_link.pma_xpon_setting0,
 			xpon->frontend_link.pma_xpon_setting1);

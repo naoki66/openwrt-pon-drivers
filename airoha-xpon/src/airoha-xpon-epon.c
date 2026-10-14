@@ -545,6 +545,23 @@ static int airoha_xpon_epon_start_1g_rx(struct airoha_xpon *xpon, bool retrain)
 {
 	int ret;
 
+	/*
+	 * Vendor xPON_Phy_Reset() is called unconditionally for XEPON_1G_1G
+	 * (phy_init.c pon_phy_mod_init()) before any GEPON register is written:
+	 * en7581_gepon_pon_phy_reset() (en7581.c) gates the PHY clocks, switches
+	 * WAN_SEL to a clock-safe window and pulses the SCU XPON PHY top reset.
+	 * The RESET restores the PHY defaults, so GEPON_PHYSET10 and
+	 * GEPON_XPON_SETTING are programmed right after it - which is also the
+	 * order en7581_gepon_phy_dev_init() uses. A short PMA retrain keeps the
+	 * existing calibration and must not be preceded by a full PHY reset.
+	 */
+	if (!retrain) {
+		ret = airoha_pcs_pon_phy_top_reset(xpon->pcs);
+		if (ret)
+			dev_warn(xpon->dev, "XPON PHY top reset failed: %d\n",
+			         ret);
+	}
+
 	airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
 	airoha_pon_phy_update_bits(xpon, AIROHA_GEPON_PHYSET10,
 	                           AIROHA_GEPON_GPON_MODE, 0);
@@ -660,9 +677,15 @@ void airoha_xpon_epon_mask_irqs(struct airoha_xpon *xpon)
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE3, 0);
-	if (airoha_xpon_epon_is_1g(xpon))
-		airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
-	else
+	/*
+	 * 1G-EPON leaves the GEPON digital PHY alone here. Its window is only
+	 * valid once start_1g_rx() has run the XPON PHY top reset and selected
+	 * the 1.25G mode; writing the GEPON window before that matches neither
+	 * the vendor order (en7581_gepon_pon_phy_reset() then
+	 * en7581_gepon_phy_dev_init()) nor the PHY clock window. The RX
+	 * interrupt is enabled again by start_1g_rx().
+	 */
+	if (!airoha_xpon_epon_is_1g(xpon))
 		airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
 	atomic_set(&xpon->epon.pending_events, 0);
 	atomic_set(&xpon->epon.pending_error_events, 0);
