@@ -26,7 +26,34 @@ airoha-ponctl igmp mvlan del 43
 # 原子替换整张白名单（推荐：一次下发，无中间态）
 airoha-ponctl igmp mvlan commit --enable 1 40 43
 airoha-ponctl igmp mvlan commit --enable 0        # 关闭并清空
+
+# 回读硬件 flow：某个组在 PPE 里到底有没有下发表项
+airoha-ponctl igmp ppe 239.1.2.3
+airoha-ponctl igmp ppe ff02::1
 ```
+
+`igmp ppe` 输出示例：
+
+```
+proto=IGMP grp=239.1.2.3 ppe_state=present port_mask=0x3
+proto=IGMP grp=239.1.2.4 ppe_state=absent port_mask=0x0
+hint: no PPE flow; the group is not hardware-offloaded
+```
+
+三个状态：
+
+| state | 含义 |
+|---|---|
+| `absent` | PPE 里没有这条组播 flow（join 没上来，或被 MVLAN 拒了） |
+| `probed` | flow 已下发，但聚合的 LAN 口掩码为 0（没人真正订阅） |
+| `present` | flow 已下发且至少聚合了一个 LAN 口 |
+
+判定走 `airoha_ppe_mc_get_portmask()`，匹配键是**推导出的组播 MAC**（IPv4 是
+`01:00:5e` + 低 23 位，IPv6 是 `33:33:` + 末 4 字节），**不含 VLAN**，
+所以查某个组时不需要知道它是按哪个 VLAN 下发的。
+
+这条命令可以直接当验收脚用：`absent` 说明 MVLAN/join 有问题，`present` 说明
+已经真正落到硬件。**不要**退回到"机顶盒能不能收到"来判定。
 
 `igmp mvlan` 输出示例：
 
@@ -106,6 +133,16 @@ tcpdump -i <uplink> -e -nn -v 'vlan and ether[36:4] & 0xf0000000 = 0x22400000'
 
 **填错值会导致全部误拒**，务必先实测。
 
+### LuCI 里的默认值
+
+`iptv.js` 的「Isolated multicast VLANs」列表在 **IGMP/MLD Proxy 打开时**把占位值
+显示为 `0`，`iptv-apply` 在开关打开而列表为空时也会补一条 `0` 再下发。
+
+依据就是上面这条：proxy 打开后组播是从 LAN 侧 untagged 灌下来的，`vid` 恒为 0；
+此时如果表里写的是运营商 VLAN 号，被拒的恰好是 proxy 刚交付的那份流量。
+
+反过来，桥接透传场景下不要填 0——那里帧是带 tag 的，0 匹配不到任何东西。
+
 ## 限制
 
 - 表容量 16 条（`AIROHA_XPON_IGMP_MAX_MVLAN`），超了 commit/add 返回 `ENOSPC`
@@ -125,9 +162,12 @@ tcpdump -i <uplink> -e -nn -v 'vlan and ether[36:4] & 0xf0000000 = 0x22400000'
 | 原子下发 | `airoha-xpon-igmp.c: igmp_mvlan_commit()`（校验 → 写入 → 置位，失败回滚） |
 | 表管理 | `airoha-xpon-igmp.c: igmp_mvlan_add/del/clear()` |
 | netlink 收发 | `airoha-xpon-netlink.c: genl_set/get_igmp_mvlan()`；`airoha-xpon-igmp.c: airoha_xpon_igmp_set/get_mvlan()` |
-| ABI 定义 | `airoha-xpon-netlink.h: AIROHA_XPON_CMD_{SET,GET}_IGMP_MVLAN`(7/8)、`XPON_IGMP_MVLAN_*` |
+| PPE 回读 | `airoha-xpon-netlink.c: airoha_xpon_genl_get_igmp_ppe()` → `airoha-xpon-igmp.c: airoha_xpon_igmp_get_ppe()` → `airoha_ppe_mc_get_portmask()` |
+| ABI 定义 | `airoha-xpon-netlink.h: AIROHA_XPON_CMD_{SET,GET}_IGMP_MVLAN`(7/8)、`AIROHA_XPON_CMD_GET_IGMP_PPE`(9)、`XPON_IGMP_MVLAN_*`、`XPON_IGMP_FWD_PPE_*` |
 | 用户态 | `airoha-ponctl/src/netlink.rs`、`src/main.rs` |
 | LuCI | `luci-app-onu/htdocs/.../onu/iptv.js`、`root/usr/libexec/iptv-apply` |
+
+PPE 兼容层（只读参考，不在本仓库）：`target/linux/airoha/patches-6.18/920-xg2010g-pon-18-net-airoha-add-native-multicast-compat-provider.patch`。
 
 ## 同步与并发
 
@@ -150,6 +190,12 @@ tcpdump -i <uplink> -e -nn -v 'vlan and ether[36:4] & 0xf0000000 = 0x22400000'
 3. **`deny_cnt` 在涨吗？** 涨说明判定确实在跑；不涨但现象是"该拒的没拒"，
    说明 `vid` 与填的值不是同一个（回到上面实测 tcpdump）
 4. **`ll_exempt_cnt` 在涨吗？** 涨说明拒绝的其实是 link-local 组，属于预期豁免
+
+再加一步硬件确认：`airoha-ponctl igmp ppe <组播组>`。
+
+- `ppe_state=absent`：flow 根本没下发 → join 没收到，或被 MVLAN 拒了（回到第 1-3 步）
+- `ppe_state=probed`：flow 下发了但聚合口为 0 → 一般是在某个 UNI 口上没有真实的订阅者
+- `ppe_state=present`：已经落到硬件，问题不在 snooping 平面
 
 内核日志（限速）：`igmp: mvlan deny vid=%u enabled=%u strict=%u entries=%u`。
 
