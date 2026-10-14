@@ -124,6 +124,13 @@ void airoha_xpon_clear_assignment(struct airoha_xpon *xpon)
 #define AIROHA_XGPON_KEY_CONTROL_GENERATE        0
 #define AIROHA_XGPON_KEY_CONTROL_CONFIRM         1
 #define AIROHA_XGPON_DATA_KEY_BYTES              16
+/*
+ * Upstream_Overhead line_rate field (Profile message octet 5 bit 2).
+ * The vendor names these PLOAM_XGPON_LINE_RATE / PLOAM_XGSPON_LINE_RATE
+ * (gpon_ploam_raw.h:54-55).
+ */
+#define AIROHA_XGPON_PLOAMD_LINE_RATE_XG         0
+#define AIROHA_XGPON_PLOAMD_LINE_RATE_XGS        1
 
 static int airoha_xpon_wait_command(struct airoha_xpon *xpon, u32 reg,
                                     u32 done_mask)
@@ -543,14 +550,32 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 	/*
 	 * line_rate selects the OLT's upstream overhead profile: 0 is the
 	 * XG-PON 2.48832 Gbit/s burst and 1 the XGS-PON 9.95328 Gbit/s burst.
-	 * The vendor accepts each value only in the matching mode
-	 * (gpon_ploam.c:412/425), so XG-PON keeps rejecting the 10G profile
-	 * while XGS-PON now accepts it.
+	 * The vendor accepts a profile only when line_rate matches sysPonMode
+	 * (gpon_ploam.c:407-431): XG-PON discards the 10G profile and XGS-PON
+	 * discards the 2.5G one.
+	 *
+	 * The previous one-sided test let XGS-PON accept a 2.5G profile, which
+	 * then armed the burst gate with the wrong upstream timing.
 	 */
-	if (line_rate && xpon->active_mode != AIROHA_XPON_MODE_XGSPON)
+	if (xpon->active_mode == AIROHA_XPON_MODE_XGSPON) {
+		if (line_rate != AIROHA_XGPON_PLOAMD_LINE_RATE_XGS) {
+			dev_warn_ratelimited(
+				xpon->dev,
+				"XGS-PON Upstream_Overhead rejected: line_rate=%u (expected %u) index=%u version=%u delimiter=%u preamble=%u repeat=%u\n",
+				line_rate,
+				AIROHA_XGPON_PLOAMD_LINE_RATE_XGS, index,
+				version, delimiter_len, preamble_len,
+				repeat);
+			return -EINVAL;
+		}
+	} else if (line_rate) {
+		dev_warn_ratelimited(
+			xpon->dev,
+			"XG-PON Upstream_Overhead rejected: line_rate=%u index=%u version=%u delimiter=%u preamble=%u repeat=%u\n",
+			line_rate, index, version, delimiter_len,
+			preamble_len, repeat);
 		return -EINVAL;
-	if (delimiter_len > 8 || preamble_len > 8)
-		return -EINVAL;
+	}
 
 	length = preamble_len * repeat + delimiter_len;
 
@@ -965,7 +990,8 @@ static int airoha_xpon_accept_ranging_time(struct airoha_xpon *xpon,
 		if (dest != xpon->onu_id || !absolute)
 			return -EINVAL;
 		xpon->eqd = eqd;
-		airoha_xgpon_write(xpon, AIROHA_XGPON_EQD, eqd);
+		airoha_xgpon_write(xpon, AIROHA_XGPON_EQD,
+		                   airoha_xpon_scale_eqd(xpon->active_mode, eqd));
 		airoha_xpon_set_onu_state(xpon, AIROHA_XGPON_O5);
 		/* O5 marks line activation; service_ready tracks usable service GEMs. */
 		xpon->lifecycle = AIROHA_XPON_OPERATIONAL;
@@ -993,7 +1019,8 @@ static int airoha_xpon_accept_ranging_time(struct airoha_xpon *xpon,
 		xpon->eqd += eqd;
 	else
 		xpon->eqd -= min(eqd, xpon->eqd);
-	airoha_xgpon_write(xpon, AIROHA_XGPON_EQD, xpon->eqd);
+	airoha_xgpon_write(xpon, AIROHA_XGPON_EQD,
+	                   airoha_xpon_scale_eqd(xpon->active_mode, xpon->eqd));
 
 	return 0;
 }

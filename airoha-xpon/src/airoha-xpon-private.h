@@ -388,6 +388,44 @@ static inline u32 airoha_xpon_bytes_to_u32(const u8 *bytes)
 	       bytes[3];
 }
 
+/*
+ * XGTC response time: the delay between the downstream frame and the ONU's
+ * upstream burst.  The vendor keeps two constants and picks by sysPonMode
+ * (gpon_dev.h:60-61, gpon_init.c:157-160):
+ *
+ *   XGPON_RSP_TIME  0x0551 - 2.48832 Gbit/s upstream
+ *   XGSPON_RSP_TIME 0x1600 - 9.95328 Gbit/s symmetric upstream
+ *
+ * The new scheme no longer parses the U-Boot onu_type bootarg, so the active
+ * line mode is the only input.  XG-PON keeps the historical 0x551 value that
+ * the tested path relies on.
+ */
+static inline u32 airoha_xpon_xgpon_response_time(enum airoha_xpon_mode mode)
+{
+	if (mode == AIROHA_XPON_MODE_XGSPON)
+		return 0x1600;
+
+	return 0x551;
+}
+
+/*
+ * Equalization delay (EqD) is expressed in upstream bit periods, so the same
+ * physical round trip needs four times the count once the upstream runs at
+ * 9.95328 Gbit/s instead of 2.48832 Gbit/s.  The vendor shifts left by two
+ * for XGSPON and NGPON2 10G/10G only (gpon_dev.c:2432-2437), while XG-PON
+ * programs the raw OLT value.
+ *
+ * The stored xpon->eqd always holds the raw OLT value; every register write
+ * goes through this helper so a mode change cannot desynchronise the two.
+ */
+static inline u32 airoha_xpon_scale_eqd(enum airoha_xpon_mode mode, u32 eqd)
+{
+	if (mode == AIROHA_XPON_MODE_XGSPON)
+		return eqd << 2;
+
+	return eqd;
+}
+
 void airoha_xpon_set_onu_state(struct airoha_xpon *xpon,
                                enum airoha_xgpon_onu_state state);
 void airoha_xpon_set_data_path_link(struct airoha_xpon *xpon, bool ready);
