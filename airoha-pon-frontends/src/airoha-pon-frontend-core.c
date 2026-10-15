@@ -129,7 +129,11 @@ EXPORT_SYMBOL_GPL(airoha_pon_frontend_device);
 bool airoha_pon_frontend_supports(struct airoha_pon_frontend *frontend,
                                   enum airoha_pon_frontend_mode mode)
 {
-	return mode >= AIROHA_PON_FRONTEND_MODE_GPON &&
+	/*
+	 * The reserved slots (GPON, EPON 1G/1G) sit inside the range but no
+	 * frontend advertises them, so the supported_modes bit rejects them.
+	 */
+	return mode >= AIROHA_PON_FRONTEND_MODE_XGPON &&
 	       mode <= AIROHA_PON_FRONTEND_MODE_EPON_10G_10G &&
 	       frontend->supported_modes & AIROHA_PON_FRONTEND_MODE_BIT(mode);
 }

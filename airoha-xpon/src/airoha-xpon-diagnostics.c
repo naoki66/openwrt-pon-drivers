@@ -13,7 +13,6 @@
 
 #include "airoha-xpon-private.h"
 #include "airoha-xpon-epon.h"
-#include "airoha-xpon-gpon.h"
 
 static const char *airoha_xpon_lifecycle_name(enum airoha_xpon_lifecycle state)
 {
@@ -40,11 +39,7 @@ static const char *airoha_xpon_lifecycle_name(enum airoha_xpon_lifecycle state)
 static const char *
 airoha_xgpon_onu_state_name(enum airoha_xgpon_onu_state state)
 {
-	/*
-	 * ONU states O1..O7 are shared between GPON (G.984.3) and XG-PON
-	 * (G.987.2); O3 (serial-number) and O6 (pop-up) are exercised under
-	 * GPON only, but the numbering is identical.
-	 */
+	/* O1..O7 come from G.987.2; the hardware ACTIVATION_ST holds the number. */
 	switch (state) {
 	case AIROHA_XGPON_O1:
 		return "O1";
@@ -83,9 +78,18 @@ static const char *airoha_xgpon_sync_name(u32 state)
 
 static const char *airoha_xpon_pcs_profile_name(enum airoha_pcs_pon_mode mode)
 {
+	/*
+	 * The profile enum belongs to the kernel PCS driver and still carries
+	 * the two 1G-class slots this branch does not use; they stay named so
+	 * the remaining profiles keep their index.
+	 */
 	static const char *const names[] = {
-		"gpon",    "xgpon",       "xgspon",
-		"epon-1g", "epon-10g-1g", "epon-10g-10g",
+		[AIROHA_PCS_PON_MODE_GPON] = "reserved-gpon",
+		[AIROHA_PCS_PON_MODE_XGPON] = "xgpon",
+		[AIROHA_PCS_PON_MODE_XGSPON] = "xgspon",
+		[AIROHA_PCS_PON_MODE_EPON_1G] = "reserved-epon-1g",
+		[AIROHA_PCS_PON_MODE_EPON_10G_1G] = "epon-10g-1g",
+		[AIROHA_PCS_PON_MODE_EPON_10G_10G] = "epon-10g-10g",
 	};
 
 	return mode < ARRAY_SIZE(names) ? names[mode] : "invalid";
@@ -133,17 +137,13 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	                                        xpon->active_mode :
 	                                        xpon->configured_mode);
 	/*
-	 * GPON line readiness comes from the GEPON PHY status word; the XG-PON
-	 * digital sync state only tracks the 10G receive path.
+	 * The XG-PON digital sync state reports the 10G receive path; the EPON
+	 * MAC has its own PCS sync bit instead.
 	 */
 	if (epon)
 		sync_name = "not-applicable";
 	else if (!xpon->rx_active)
 		sync_name = "hunt";
-	else if (xpon->active_mode_valid &&
-	         xpon->active_mode == AIROHA_XPON_MODE_GPON)
-		sync_name =
-			airoha_xpon_gpon_pcs_synced(xpon) ? "in-sync" : "hunt";
 	else
 		sync_name = airoha_xgpon_sync_name(FIELD_GET(
 			AIROHA_XGPON_PHY_RX_SYNC_MASK,
@@ -469,10 +469,6 @@ static int pon_pcs_debug_show(struct seq_file *m, void *unused)
 		seq_printf(m, "pcs_sync: %d\n",
 		           airoha_xpon_epon_pcs_synced(xpon));
 		airoha_xpon_epon_debug_pcs(xpon, m);
-	} else if (xpon->active_mode == AIROHA_XPON_MODE_GPON) {
-		seq_printf(m, "pcs_sync: %d\n",
-		           airoha_xpon_gpon_pcs_synced(xpon));
-		airoha_xpon_gpon_debug_pcs(xpon, m);
 	} else {
 		u32 sfp = airoha_pon_phy_read(xpon, AIROHA_XGPON_PHY_SFP_STA);
 		u32 sync = FIELD_GET(
@@ -513,8 +509,6 @@ static int pon_mac_debug_show(struct seq_file *m, void *unused)
 	epon = airoha_xpon_mode_is_epon(xpon->active_mode);
 	if (epon) {
 		airoha_xpon_epon_debug_mac(xpon, m);
-	} else if (xpon->active_mode == AIROHA_XPON_MODE_GPON) {
-		airoha_xpon_gpon_debug_mac(xpon, m);
 	} else {
 		seq_printf(m,
 		           "interrupt_status: 0x%08x\n"
@@ -545,8 +539,7 @@ static int pon_crypto_debug_show(struct seq_file *m, void *unused)
 
 	mutex_lock(&xpon->state_lock);
 	active = xpon->rx_active &&
-	         !airoha_xpon_mode_is_epon(xpon->active_mode) &&
-	         xpon->active_mode != AIROHA_XPON_MODE_GPON;
+	         !airoha_xpon_mode_is_epon(xpon->active_mode);
 	seq_printf(m, "active: %d\n", active);
 	if (active)
 		seq_printf(m,

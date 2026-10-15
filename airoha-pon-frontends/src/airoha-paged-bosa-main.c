@@ -27,7 +27,6 @@ void airoha_paged_bosa_prx30_link_config(
 	struct airoha_paged_bosa *bosa,
 	struct airoha_pon_frontend_link_config *config)
 {
-	config->gepon_xpon_setting = 0x00000000;
 	config->xgpon_sfp_valid_level = 0x00000009;
 	config->xepon_sfp_status = 0x9f000000;
 	config->pma_xpon_setting0 = 0x00010101;

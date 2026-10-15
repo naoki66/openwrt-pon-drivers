@@ -6,12 +6,20 @@
 #define AIROHA_XPON_GENL_VERSION 1
 
 enum airoha_xpon_mode {
-	AIROHA_XPON_MODE_GPON = 1,
-	AIROHA_XPON_MODE_XGPON,
-	AIROHA_XPON_MODE_XGSPON,
-	AIROHA_XPON_MODE_EPON_1G,
-	AIROHA_XPON_MODE_EPON_10G_1G,
-	AIROHA_XPON_MODE_EPON_10G_10G,
+	/*
+	 * The numbering is the netlink ABI the userspace tools speak, so the
+	 * two 1G-class modes this branch dropped keep their slot instead of
+	 * shifting the values of the modes that remain: slot 1 was GPON
+	 * 2.5G/1.25G and slot 4 was EPON 1G/1G (both archived on the
+	 * keep-gpon-epon branch).  Selecting a reserved slot fails with
+	 * -EINVAL because no mode table entry carries it.
+	 */
+	AIROHA_XPON_MODE_RESERVED_GPON = 1,
+	AIROHA_XPON_MODE_XGPON = 2,
+	AIROHA_XPON_MODE_XGSPON = 3,
+	AIROHA_XPON_MODE_RESERVED_EPON_1G = 4,
+	AIROHA_XPON_MODE_EPON_10G_1G = 5,
+	AIROHA_XPON_MODE_EPON_10G_10G = 6,
 };
 
 enum airoha_xpon_genl_command {

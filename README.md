@@ -20,10 +20,8 @@ Work in progress. APIs may change substantially.
 
 | Mode / 模式 | Status / 状态 |
 | --- | --- |
-| GPON 2.5G/1.25G | 🚫 masked |
 | XG-PON | ✅️ |
 | XGS-PON | ✅️ |
-| EPON 1G/1G | 🚫 masked |
 | 10G-EPON 10G/1G | ✅️ |
 | 10G-EPON 10G/10G | ❓ |
 | IGMP/MLD snooping | ⬜ |
@@ -32,9 +30,8 @@ Work in progress. APIs may change substantially.
 - ❓ untested / 未测试
 - ❌ not yet implemented due to the lack of compatible devices / 我没有找到兼容设备，暂未实现
 - ⬜ not implemented / 未实现（无参考设备限制，属功能缺口）
-- 🚫 masked = kept in the source but not selectable (netlink `SET_LINE`, the
-  DTS `airoha,default-line-mode` and the `xpon.mode` bootarg all refuse it) /
-  源码保留但不可选用
+- removed / 已移除 = the mode is not part of this branch: GPON 2.5G/1.25G and
+  EPON 1G/1G / 本分支不含 GPON 2.5G/1.25G 与 EPON 1G/1G
 
 IGMP/MLD snooping 已完成初步移植（`airoha-xpon-igmp.c`）：IGMPv1/v2/v3 +
 MLDv1/v2 报文解析、RCU 转发表、leave/aging 定时器、白名单 ACL 框架、
@@ -45,29 +42,17 @@ SDK 高级功能尚未移植。
 
 Notes / 备注:
 
-- Masked line modes / 已屏蔽的线路模式: this branch ships without the two
-  1G-class modes. `gpon` stops at O1 because the GEPON receive engine is never
-  started in GPON mode, and `epon-1g` bring-up is the path that used to reset
-  the whole board, so neither is offered to `uci`/netlink any more. The code
-  stays in the tree; the full line-mode set is archived on the `keep-gpon-epon`
-  branch.
-  本分支不提供这两种 1G 档模式：`gpon`（GPON 2.5G/1.25G）因 GEPON 接收引擎未启动而停在 O1，
-  `epon-1g`（EPON 1G/1G）的上电路径曾导致整机复位，因此不再对 `uci`/netlink 开放。
-  代码保留在仓库中，屏蔽前的完整模式集存档于 `keep-gpon-epon` 分支。
-- EPON 1G/1G (masked here): the code path is complete (mode table, PCS
-  `WAN_SEL=8`, frontend, and the `airoha-xpon-epon.c` 1G branches); only a
-  1G-EPON OLT is missing for on-hardware verification.
-  EPON 1G/1G 代码路径已完整（模式表、PCS、前端、epon.c 1G 分支均在位），
-  缺 1G-EPON OLT 真机验证。
-- GPON (masked here): the G.984 activation path is implemented in
-  `airoha-xpon-gpon.c` (MAC bring-up, O1-O7 PLOAM state machine, T-CONT/GEM
-  tables, AES-128 key exchange, hardware Dying Gasp) against the vendor
-  reference `airoha_sdk xpon_1g` (EN7581). Not yet verified on hardware; the
-  PLoam password still reports zeros because the kernel identity has no
-  password attribute yet.
-  GPON 已实现 G.984 激活路径（MAC 启动、O1-O7 PLOAM 状态机、T-CONT/GEM 表、
-  AES-128 密钥交换、硬件 Dying Gasp），参考厂商 `xpon_1g`（EN7581）；
-  尚未真机验证；PLoam 口令因内核 identity 暂无口令属性而先报零。
+- Removed 1G line modes / 已移除的 1G 档模式: GPON 2.5G/1.25G (`gpon`) and
+  EPON 1G/1G (`epon-1g`) are **not** part of this branch — no mode table entry,
+  no `airoha-xpon-gpon.c`, no 1G branches in `airoha-xpon-epon.c` and no GEPON
+  register block. The netlink mode numbers keep slots 1 and 4 reserved so the
+  userspace ABI does not shift; selecting either now fails with `-EINVAL`.
+  The full line-mode set, including the G.984 implementation, is archived on
+  the `keep-gpon-epon` branch.
+  本分支**不含** GPON 2.5G/1.25G（`gpon`）与 EPON 1G/1G（`epon-1g`）：模式表、
+  `airoha-xpon-gpon.c`、`airoha-xpon-epon.c` 的 1G 分支、GEPON 寄存器段全部移除。
+  netlink 模式号仍保留 1 与 4 两个占位，用户态 ABI 不变；选这两个模式返回
+  `-EINVAL`。完整模式集（含 G.984 实现）存档在 `keep-gpon-epon` 分支。
 - XGS-PON: verified on hardware — the ONU reaches O5, completes
   Request_Registration, and maps data paths against an XGS-PON OLT.
   Activation previously stalled in O3 because several G.987.3-layer timing

@@ -50,29 +50,6 @@
 	(AIROHA_XEPON_PCS_INT_SYNC_OK | AIROHA_XEPON_PCS_INT_SYNC_LOSS | \
 	 AIROHA_XEPON_PCS_INT_LASER_LOSS | AIROHA_XEPON_PCS_INT_NO_LASER_LOSS)
 
-/*
- * XEPON_1G pairs the 10G MAC with the 1.25G GEPON PHY block.  The registers
- * that the GPON MAC driver shares live in airoha-xpon-private.h.
- */
-#define AIROHA_GEPON_ERROR_BYTES           0x238
-#define AIROHA_GEPON_ERROR_CODEWORDS       0x23c
-#define AIROHA_GEPON_UNCORRECTED_CODEWORDS 0x240
-#define AIROHA_GEPON_ALL_CODEWORDS         0x244
-#define AIROHA_GEPON_FEC_ERROR_SECONDS     0x248
-#define AIROHA_GEPON_SYNC_LOSS_COUNT       0x258
-#define AIROHA_GEPON_XPON_STA              0x5e0
-#define AIROHA_GEPON_INT_ENABLE            0x5f0
-#define AIROHA_GEPON_INT_CLEAR             0x5f4
-#define AIROHA_GEPON_INT_STATUS            0x5f8
-#define AIROHA_GEPON_STA_LOS               BIT(0)
-#define AIROHA_GEPON_INT_LOS               BIT(0)
-#define AIROHA_GEPON_INT_LOF               BIT(1)
-#define AIROHA_GEPON_INT_PHY_READY         BIT(5)
-#define AIROHA_GEPON_INT_NO_LOS            BIT(8)
-#define AIROHA_GEPON_INT_RX_MASK                       \
-	(AIROHA_GEPON_INT_LOS | AIROHA_GEPON_INT_LOF | \
-	 AIROHA_GEPON_INT_PHY_READY | AIROHA_GEPON_INT_NO_LOS)
-
 /* epon_base starts at XEPON_MAC_BASE + 0x6000. */
 #define AIROHA_EPON_GLB_CFG                0x000
 #define AIROHA_EPON_GLB_CFG2               0x004
@@ -188,69 +165,26 @@ static void airoha_epon_update_bits(struct airoha_xpon *xpon, u32 reg, u32 mask,
 
 bool airoha_xpon_mode_is_epon(enum airoha_xpon_mode mode)
 {
-	return mode == AIROHA_XPON_MODE_EPON_1G ||
-	       mode == AIROHA_XPON_MODE_EPON_10G_1G ||
+	return mode == AIROHA_XPON_MODE_EPON_10G_1G ||
 	       mode == AIROHA_XPON_MODE_EPON_10G_10G;
 }
 
 static enum airoha_pcs_pon_mode
 airoha_xpon_epon_pcs_mode(struct airoha_xpon *xpon)
 {
-	if (xpon->active_mode == AIROHA_XPON_MODE_EPON_1G)
-		return AIROHA_PCS_PON_MODE_EPON_1G;
 	if (xpon->active_mode == AIROHA_XPON_MODE_EPON_10G_10G)
 		return AIROHA_PCS_PON_MODE_EPON_10G_10G;
 	return AIROHA_PCS_PON_MODE_EPON_10G_1G;
 }
 
-static bool airoha_xpon_epon_is_1g(struct airoha_xpon *xpon)
-{
-	return xpon->active_mode == AIROHA_XPON_MODE_EPON_1G;
-}
-
 bool airoha_xpon_epon_pcs_synced(struct airoha_xpon *xpon)
 {
-	if (airoha_xpon_epon_is_1g(xpon))
-		return FIELD_GET(AIROHA_GEPON_PHY_READY,
-		                 airoha_pon_phy_read(xpon,
-		                                     AIROHA_GEPON_PHYSTA1)) ==
-		       AIROHA_GEPON_PHY_READY_VALUE;
-
 	return airoha_pon_phy_read(xpon, AIROHA_XEPON_PCS_RX_SYNC_STATUS) &
 	       AIROHA_XEPON_PCS_SYNC_OK;
 }
 
 void airoha_xpon_epon_debug_pcs(struct airoha_xpon *xpon, struct seq_file *m)
 {
-	if (airoha_xpon_epon_is_1g(xpon)) {
-		seq_printf(
-			m,
-			"phy_status_raw: 0x%08x\n"
-			"xpon_status_raw: 0x%08x\n"
-			"interrupt_status: 0x%08x\n"
-			"interrupt_enable: 0x%08x\n"
-			"error_bytes: %u\n"
-			"error_codewords: %u\n"
-			"uncorrected_codewords: %u\n"
-			"all_codewords: %u\n"
-			"fec_error_seconds: %u\n"
-			"sync_loss_count_hw: %u\n",
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_PHYSTA1),
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_XPON_STA),
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_INT_STATUS),
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_INT_ENABLE),
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_ERROR_BYTES),
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_ERROR_CODEWORDS),
-			airoha_pon_phy_read(xpon,
-		                            AIROHA_GEPON_UNCORRECTED_CODEWORDS),
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_ALL_CODEWORDS),
-			airoha_pon_phy_read(xpon,
-		                            AIROHA_GEPON_FEC_ERROR_SECONDS),
-			airoha_pon_phy_read(xpon,
-		                            AIROHA_GEPON_SYNC_LOSS_COUNT));
-		return;
-	}
-
 	seq_printf(
 		m,
 		"rx_control_raw: 0x%08x\n"
@@ -489,13 +423,8 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 	tx_cal = airoha_epon_read(xpon, AIROHA_EPON_TX_CAL_CONST);
 	airoha_epon_write(xpon, AIROHA_EPON_TX_CAL_CONST,
 	                  (tx_cal & ~GENMASK(5, 0)) | 8);
-	if (airoha_xpon_epon_is_1g(xpon)) {
-		airoha_epon_update_bits(xpon, AIROHA_EPON_TRX_ADJUST_TIME2,
-		                        GENMASK(15, 0), 0x18);
-	} else {
-		airoha_epon_update_bits(xpon, AIROHA_EPON_TRX_ADJUST_TIME4,
-		                        GENMASK(31, 16), 0xff90 << 16);
-	}
+	airoha_epon_update_bits(xpon, AIROHA_EPON_TRX_ADJUST_TIME4,
+	                        GENMASK(31, 16), 0xff90 << 16);
 	if (xpon->active_mode == AIROHA_XPON_MODE_EPON_10G_10G) {
 		airoha_epon_update_bits(xpon, AIROHA_EPON_TRX_ADJUST_TIME3,
 		                        GENMASK(15, 0), 0x8);
@@ -540,77 +469,11 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 	return 0;
 }
 
-static int airoha_xpon_epon_start_1g_rx(struct airoha_xpon *xpon, bool retrain)
-{
-	int ret;
-
-	/*
-	 * Vendor xPON_Phy_Reset() is called unconditionally for XEPON_1G_1G
-	 * (phy_init.c pon_phy_mod_init()) before any GEPON register is written:
-	 * en7581_gepon_pon_phy_reset() (en7581.c) gates the PHY clocks, switches
-	 * WAN_SEL to a clock-safe window and pulses the SCU XPON PHY top reset.
-	 * The RESET restores the PHY defaults, so GEPON_PHYSET10 and
-	 * GEPON_XPON_SETTING are programmed right after it - which is also the
-	 * order en7581_gepon_phy_dev_init() uses. A short PMA retrain keeps the
-	 * existing calibration and must not be preceded by a full PHY reset.
-	 */
-	if (!retrain) {
-		ret = airoha_pcs_pon_phy_top_reset(xpon->pcs);
-		if (ret)
-			dev_warn(xpon->dev, "XPON PHY top reset failed: %d\n",
-			         ret);
-	}
-
-	airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
-	airoha_pon_phy_update_bits(xpon, AIROHA_GEPON_PHYSET10,
-	                           AIROHA_GEPON_GPON_MODE, 0);
-	airoha_pon_phy_write(xpon, AIROHA_GEPON_XPON_SETTING,
-	                     xpon->frontend_link.gepon_xpon_setting);
-
-	if (retrain) {
-		ret = airoha_pcs_pon_retrain_rx(xpon->pcs);
-	} else {
-		ret = airoha_pcs_pon_config_rx(
-			xpon->pcs, AIROHA_PCS_PON_MODE_EPON_1G,
-			xpon->frontend_link.pma_xpon_setting0,
-			xpon->frontend_link.pma_xpon_setting1);
-		if (!ret) {
-			xpon->pcs_profile = AIROHA_PCS_PON_MODE_EPON_1G;
-			xpon->pcs_profile_valid = true;
-		}
-	}
-	if (ret)
-		return ret;
-
-	airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_CLEAR, U32_MAX);
-	airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE,
-	                     AIROHA_GEPON_INT_RX_MASK);
-
-	xpon->epon.pcs_synced = false;
-	xpon->epon.sync_loss_since = 0;
-	xpon->rx_active = true;
-	xpon->stats.rx_start_count++;
-	xpon->lifecycle = AIROHA_XPON_WAIT_LINE_SYNC;
-	return 0;
-}
-
 int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
 {
 	enum airoha_pcs_pon_mode pcs_mode = airoha_xpon_epon_pcs_mode(xpon);
 	bool retrain = xpon->pcs_profile_valid && xpon->pcs_profile == pcs_mode;
 	int ret;
-
-	if (airoha_xpon_epon_is_1g(xpon)) {
-		/*
-		 * The 1.25G GEPON block has no vendor retrain step: xPON_Phy_Reset()
-		 * and en7581_gepon_phy_dev_init() run again before every start
-		 * (phy_init.c pon_phy_mod_init(), en7581.c PON_SET_PHY_SCU_RST).
-		 * The PCS retrain entry point skips the XPON PHY top reset that the
-		 * GEPON window needs and runs the ethernet SerDes bring-up instead,
-		 * so the netdev down/up and fiber re-plug paths must not use it.
-		 */
-		return airoha_xpon_epon_start_1g_rx(xpon, false);
-	}
 
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_RX_CTRL,
@@ -663,13 +526,9 @@ void airoha_xpon_epon_stop_rx(struct airoha_xpon *xpon)
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE3, 0);
-	if (airoha_xpon_epon_is_1g(xpon)) {
-		airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
-	} else {
-		airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
-		airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_RX_CTRL,
-		                     AIROHA_XEPON_PCS_RX_DISABLE);
-	}
+	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
+	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_RX_CTRL,
+	                     AIROHA_XEPON_PCS_RX_DISABLE);
 	regmap_set_bits(xpon->scu, AIROHA_SCU_SSR3,
 	                AIROHA_SCU_EPON_LOGIC_RESET);
 	airoha_pcs_pon_stop_rx(xpon->pcs);
@@ -685,26 +544,13 @@ void airoha_xpon_epon_mask_irqs(struct airoha_xpon *xpon)
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE3, 0);
-	/*
-	 * 1G-EPON leaves the GEPON digital PHY alone here. Its window is only
-	 * valid once start_1g_rx() has run the XPON PHY top reset and selected
-	 * the 1.25G mode; writing the GEPON window before that matches neither
-	 * the vendor order (en7581_gepon_pon_phy_reset() then
-	 * en7581_gepon_phy_dev_init()) nor the PHY clock window. The RX
-	 * interrupt is enabled again by start_1g_rx().
-	 */
-	if (!airoha_xpon_epon_is_1g(xpon))
-		airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
+	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
 	atomic_set(&xpon->epon.pending_events, 0);
 	atomic_set(&xpon->epon.pending_error_events, 0);
 }
 
 bool airoha_xpon_epon_los(struct airoha_xpon *xpon)
 {
-	if (airoha_xpon_epon_is_1g(xpon))
-		return airoha_pon_phy_read(xpon, AIROHA_GEPON_XPON_STA) &
-		       AIROHA_GEPON_STA_LOS;
-
 	return !!(airoha_pon_phy_read(xpon, AIROHA_XEPON_PCS_SFP_STATUS) &
 	          AIROHA_XEPON_PCS_SFP_RX_LOS);
 }
@@ -944,44 +790,22 @@ out_unlock:
 
 irqreturn_t airoha_xpon_epon_phy_irq(struct airoha_xpon *xpon)
 {
-	u32 raw_events;
 	u32 enabled =
-		airoha_pon_phy_read(xpon, airoha_xpon_epon_is_1g(xpon) ?
-	                                          AIROHA_GEPON_INT_ENABLE :
-	                                          AIROHA_XEPON_PCS_INT_ENABLE);
+		airoha_pon_phy_read(xpon, AIROHA_XEPON_PCS_INT_ENABLE);
 	u32 events;
 
-	if (airoha_xpon_epon_is_1g(xpon)) {
-		raw_events =
-			airoha_pon_phy_read(xpon, AIROHA_GEPON_INT_STATUS) &
-			enabled;
-		if (!raw_events)
-			return IRQ_NONE;
-		airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_CLEAR, raw_events);
-		events = 0;
-		if (raw_events & AIROHA_GEPON_INT_PHY_READY)
-			events |= AIROHA_XEPON_PCS_INT_SYNC_OK;
-		if (raw_events & AIROHA_GEPON_INT_LOF)
-			events |= AIROHA_XEPON_PCS_INT_SYNC_LOSS;
-		if (raw_events & AIROHA_GEPON_INT_LOS)
-			events |= AIROHA_XEPON_PCS_INT_LASER_LOSS;
-		if (raw_events & AIROHA_GEPON_INT_NO_LOS)
-			events |= AIROHA_XEPON_PCS_INT_NO_LASER_LOSS;
-	} else {
-		events =
-			airoha_pon_phy_read(xpon, AIROHA_XEPON_PCS_INT_STATUS) &
-			enabled;
-		if (!events)
-			return IRQ_NONE;
-		airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_STATUS, events);
-	}
+	events =
+		airoha_pon_phy_read(xpon, AIROHA_XEPON_PCS_INT_STATUS) &
+		enabled;
+	if (!events)
+		return IRQ_NONE;
+	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_STATUS, events);
 
 	if (READ_ONCE(xpon->stopping))
 		return IRQ_HANDLED;
 
 	/* PCS may latch SYNC_OK and SYNC_LOSS together; use current sync state. */
-	if (!airoha_xpon_epon_is_1g(xpon) &&
-	    (events &
+	if ((events &
 	     (AIROHA_XEPON_PCS_INT_SYNC_OK | AIROHA_XEPON_PCS_INT_SYNC_LOSS)) ==
 	            (AIROHA_XEPON_PCS_INT_SYNC_OK |
 	             AIROHA_XEPON_PCS_INT_SYNC_LOSS)) {

@@ -16,12 +16,18 @@ struct airoha_pon_frontend;
  *
  * The line mode selects analog settings, wavelength, and burst behavior.
  * Each chip driver interprets its own calibration format.
+ *
+ * The numbering is part of the provider interface, so the two 1G-class modes
+ * this branch dropped (GPON 2.5G/1.25G, EPON 1G/1G) keep their slot as
+ * reserved instead of shifting the remaining values.
  */
 enum airoha_pon_frontend_mode {
-	AIROHA_PON_FRONTEND_MODE_GPON,
+	/* Reserved: GPON 2.5G/1.25G; see the keep-gpon-epon branch. */
+	AIROHA_PON_FRONTEND_MODE_RESERVED_GPON = 0,
 	AIROHA_PON_FRONTEND_MODE_XGPON,
 	AIROHA_PON_FRONTEND_MODE_XGSPON,
-	AIROHA_PON_FRONTEND_MODE_EPON_1G,
+	/* Reserved: EPON 1G/1G; see the keep-gpon-epon branch. */
+	AIROHA_PON_FRONTEND_MODE_RESERVED_EPON_1G = 3,
 	AIROHA_PON_FRONTEND_MODE_EPON_10G_1G,
 	AIROHA_PON_FRONTEND_MODE_EPON_10G_10G,
 };
@@ -93,14 +99,12 @@ struct airoha_pon_frontend_diagnostics {
 
 /**
  * struct airoha_pon_frontend_link_config - Frontend-to-SoC electrical settings
- * @gepon_xpon_setting: Full 1G PON PHY XPON_SETTING register value
  * @xgpon_sfp_valid_level: Full digital PON PHY SFP_VLD_LEVEL value
  * @xepon_sfp_status: Full 10G-EPON PCS SFP_STATUS value
  * @pma_xpon_setting0: Full Airoha PMA XPON_SETTING_0 value
  * @pma_xpon_setting1: Full Airoha PMA XPON_SETTING_1 value
  */
 struct airoha_pon_frontend_link_config {
-	u32 gepon_xpon_setting;
 	u32 xgpon_sfp_valid_level;
 	u32 xepon_sfp_status;
 	u32 pma_xpon_setting0;

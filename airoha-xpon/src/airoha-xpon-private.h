@@ -36,12 +36,6 @@ struct airoha_xpon_mode_info {
 	enum airoha_pon_frontend_mode frontend_mode;
 	enum airoha_xpon_control_protocol control_protocol;
 	bool mac_supported;
-	/*
-	 * Set for line modes this branch masks out.  The entry stays in the
-	 * table so mode names still resolve, but DTS, the xpon.mode bootarg
-	 * and netlink all refuse to select it.
-	 */
-	bool masked;
 };
 
 enum airoha_xpon_lifecycle {
@@ -101,9 +95,8 @@ struct airoha_xpon_epon {
 	u32 last_register_status;
 };
 
-/* ONU states match hardware ACTIVATION_ST[3:0] values. The XG-PON and GPON
- * MACs share the O1..O7 numbering (G.984.3 / G.987.2); O3 and O6 are only
- * exercised under GPON.
+/* ONU states match hardware ACTIVATION_ST[3:0] values. The O1..O7 numbering
+ * comes from G.987.2 (XG-PON); the GPON MAC used the same numbering.
  */
 enum airoha_xgpon_onu_state {
 	AIROHA_XGPON_O1 = 1,
@@ -126,39 +119,11 @@ enum airoha_xgpon_onu_state {
 #define AIROHA_XGPON_BROADCAST_ID_NOKIA 0x07ff
 
 /*
- * SCU and 1.25G GEPON PHY registers shared by the EPON and GPON MAC drivers.
- * The GPON MAC resets through the same RSTCTRL1 bit as EPON (vendor
- * SCU_GPON_MAC_RESET, drv_global.h:99), and selects GPON on the GEPON PHY
- * block with GPON_MODE (xpon_phy_10g en7581_reg.h:372).  The GEPON CSRs live
- * in the digital PON PHY window (DTS "pon-phy", vendor REG_BASE_GEPON_CSR).
+ * SCU reset control used by the PON MACs; the EPON MAC pulses the same
+ * RSTCTRL1 bit the vendor calls SCU_GPON_MAC_RESET (drv_global.h:99).
  */
 #define AIROHA_SCU_RSTCTRL1      0x834
 #define AIROHA_SCU_PON_MAC_RESET BIT(31)
-/* GEPON_CSR_PHYSET3 (vendor PHY_CSR_PHYSET3, drv_global.h:87). */
-#define AIROHA_GEPON_PHYSET3           0x108
-#define AIROHA_GEPON_PHY_PLL_RST       BIT(31)
-#define AIROHA_GEPON_PHY_COUNT_RST     BIT(27)
-/*
- * PHY_TX_EPON_CONT_MODE (drv_global.h:93).  The vendor clears bit 5 in the
- * GPON bring-up gpon_dev.c __gpon_dev_typeB_reset() ("set to burst mode").
- */
-#define AIROHA_GEPON_PHY_TX_CONT_MODE  BIT(5)
-#define AIROHA_GEPON_PHYSET10          0x124
-#define AIROHA_GEPON_GPON_MODE         BIT(31)
-/* PHY_GPON_DEMASK (drv_global.h:96); the vendor sets it for GPON only. */
-#define AIROHA_GEPON_GPON_DEMASK       BIT(29)
-/*
- * GEPON_CSR_PHYSTA1[20:18] carries the line-ready code both 1G PON modes
- * share: vendor PHY_PHYRDY_STATUS (0x06) at PHY_PHYRDY_OFFSET (18)
- * (en7581_reg.h:289-293).  en7581_gepon_phy_event_poll() and the
- * PON_GET_PHY_IS_SYNC dispatch of en7581_gepon_phy_get_api_dispatch() test
- * exactly this field to report the GEPON PHY as up.
- */
-#define AIROHA_GEPON_PHYSTA1           0x130
-#define AIROHA_GEPON_PHY_READY         GENMASK(20, 18)
-#define AIROHA_GEPON_PHY_READY_VALUE   6
-/* Full 1G PON PHY XPON_SETTING value, taken from the optical frontend. */
-#define AIROHA_GEPON_XPON_SETTING      0x138
 
 enum airoha_xgpon_key_exchange_state {
 	AIROHA_XGPON_KEY_IDLE,
@@ -279,7 +244,6 @@ struct airoha_xpon {
 	struct device *dev;
 	struct dentry *debug_dir;
 	void __iomem *xgpon_base;
-	void __iomem *gpon_base;
 	void __iomem *epon_base;
 	void __iomem *pon_phy_base;
 	struct regmap *scu;
@@ -287,8 +251,6 @@ struct airoha_xpon {
 	struct airoha_pon_frontend_link_config frontend_link;
 	struct phylink_pcs *pcs;
 	struct net_device *pon_netdev;
-	/* GPON-only state (airoha-xpon-gpon.c): the active encryption key index. */
-	u8 gpon_key_idx;
 
 	struct airoha_xpon_omci *omci;
 	struct airoha_xpon_oam *oam;
@@ -360,21 +322,10 @@ static inline u32 airoha_xgpon_read(struct airoha_xpon *xpon, u32 reg)
 	return readl(xpon->xgpon_base + reg);
 }
 
-static inline u32 airoha_gpon_read(struct airoha_xpon *xpon, u32 reg)
-{
-	return readl(xpon->gpon_base + reg);
-}
-
 static inline void airoha_xgpon_write(struct airoha_xpon *xpon, u32 reg,
                                       u32 value)
 {
 	writel(value, xpon->xgpon_base + reg);
-}
-
-static inline void airoha_gpon_write(struct airoha_xpon *xpon, u32 reg,
-                                     u32 value)
-{
-	writel(value, xpon->gpon_base + reg);
 }
 
 static inline u32 airoha_pon_phy_read(struct airoha_xpon *xpon, u32 reg)
@@ -394,14 +345,6 @@ static inline void airoha_xgpon_update_bits(struct airoha_xpon *xpon, u32 reg,
 	u32 old_value = airoha_xgpon_read(xpon, reg);
 
 	airoha_xgpon_write(xpon, reg, (old_value & ~mask) | (value & mask));
-}
-
-static inline void airoha_gpon_update_bits(struct airoha_xpon *xpon, u32 reg,
-                                           u32 mask, u32 value)
-{
-	u32 old_value = airoha_gpon_read(xpon, reg);
-
-	airoha_gpon_write(xpon, reg, (old_value & ~mask) | (value & mask));
 }
 
 static inline void airoha_pon_phy_update_bits(struct airoha_xpon *xpon, u32 reg,

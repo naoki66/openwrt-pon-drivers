@@ -86,7 +86,6 @@ static const u8 en7572_aw_thresholds[] = {
 #define EN7572_BEN_MODE_NORMAL FIELD_PREP(EN7572_BEN_MODE_MASK, 0)
 
 /* Electrical settings from the ECONET/EN7572 transceiver IOT entry. */
-#define EN7572_GEPON_XPON_SETTING    0x0000014f
 #define EN7572_XGPON_SFP_VALID_LEVEL 0x00000009
 #define EN7572_XEPON_SFP_STATUS      0xdf800000
 #define EN7572_PMA_XPON_SETTING0     0x00010001
@@ -160,8 +159,7 @@ static bool en7572_bob_table_valid(const u8 *table)
  * the 10G one: TIA bandwidth/gain and PGA gain/capacitance for the receive
  * side, IMOD/IAV/APC/ERC for the transmit side, plus the TSSI reading
  * calibration.  A board whose 1G/2.5G path was never calibrated reports an
- * empty A0 page and the driver then falls back to the erased register codes,
- * which leaves the GPON receive gain uncalibrated.
+ * empty A0 page and the driver then falls back to the erased register codes.
  *
  * The vendor ships the calibration procedure rather than table values
  * (airoha_sdk private/lddla/en7572_cmd.c: search_erc_dac(), the APC/IMOD/IAV
@@ -729,13 +727,11 @@ static int en7572_initialize_md32(struct en7572 *en)
 static int en7572_bob_base(enum airoha_pon_frontend_mode mode)
 {
 	switch (mode) {
-	case AIROHA_PON_FRONTEND_MODE_GPON:
 	case AIROHA_PON_FRONTEND_MODE_XGPON:
 	case AIROHA_PON_FRONTEND_MODE_XGSPON:
-	case AIROHA_PON_FRONTEND_MODE_EPON_1G:
 		/*
-		 * AdaptivePon(0) selects the A2 startup profile for GPON and 1G EPON.
-		 * XG/XGS and 10G EPON select their profiles explicitly.
+		 * XG/XGS-PON use the A2 startup profile; 10G-EPON selects A0
+		 * explicitly.
 		 */
 		return EN7572_BOB_A2_BASE;
 	case AIROHA_PON_FRONTEND_MODE_EPON_10G_1G:
@@ -749,14 +745,10 @@ static int en7572_bob_base(enum airoha_pon_frontend_mode mode)
 static const char *en7572_mode_name(enum airoha_pon_frontend_mode mode)
 {
 	switch (mode) {
-	case AIROHA_PON_FRONTEND_MODE_GPON:
-		return "gpon-a2";
 	case AIROHA_PON_FRONTEND_MODE_XGPON:
 		return "xgpon-a2";
 	case AIROHA_PON_FRONTEND_MODE_XGSPON:
 		return "xgspon-a2";
-	case AIROHA_PON_FRONTEND_MODE_EPON_1G:
-		return "epon-1g-a2";
 	case AIROHA_PON_FRONTEND_MODE_EPON_10G_1G:
 		return "epon-10g-1g-a0";
 	case AIROHA_PON_FRONTEND_MODE_EPON_10G_10G:
@@ -963,7 +955,6 @@ en7572_get_link_config(struct airoha_pon_frontend *frontend,
                        struct airoha_pon_frontend_link_config *config)
 {
 	/* The PON PHY and PCS consume chip-specific electrical settings. */
-	config->gepon_xpon_setting = EN7572_GEPON_XPON_SETTING;
 	config->xgpon_sfp_valid_level = EN7572_XGPON_SFP_VALID_LEVEL;
 	config->xepon_sfp_status = EN7572_XEPON_SFP_STATUS;
 	config->pma_xpon_setting0 = EN7572_PMA_XPON_SETTING0;
@@ -1038,10 +1029,8 @@ static int en7572_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct en7572 *en;
 	u32 supported_modes =
-		AIROHA_PON_FRONTEND_MODE_BIT(AIROHA_PON_FRONTEND_MODE_GPON) |
 		AIROHA_PON_FRONTEND_MODE_BIT(AIROHA_PON_FRONTEND_MODE_XGPON) |
 		AIROHA_PON_FRONTEND_MODE_BIT(AIROHA_PON_FRONTEND_MODE_XGSPON) |
-		AIROHA_PON_FRONTEND_MODE_BIT(AIROHA_PON_FRONTEND_MODE_EPON_1G) |
 		AIROHA_PON_FRONTEND_MODE_BIT(
 			AIROHA_PON_FRONTEND_MODE_EPON_10G_1G) |
 		AIROHA_PON_FRONTEND_MODE_BIT(
