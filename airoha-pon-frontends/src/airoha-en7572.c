@@ -5,6 +5,7 @@
 #include <airoha-pon-frontend.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
+#include <linux/hex.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -151,6 +152,69 @@ static bool en7572_bob_table_valid(const u8 *table)
 	}
 
 	return has_nonzero && has_non_ff;
+}
+
+/*
+ * BOB A0 holds the factory calibration of the 1G/2.5G optical path and BOB A2
+ * the 10G one: TIA bandwidth/gain and PGA gain/capacitance for the receive
+ * side, IMOD/IAV/APC/ERC for the transmit side, plus the TSSI reading
+ * calibration.  A board whose 1G/2.5G path was never calibrated reports an
+ * empty A0 page and the driver then falls back to the erased register codes,
+ * which leaves the GPON receive gain uncalibrated.
+ *
+ * The vendor ships the calibration procedure rather than table values
+ * (airoha_sdk private/lddla/en7572_cmd.c: search_erc_dac(), the APC/IMOD/IAV
+ * steps and save_bob), so let an operator inject the measured page instead of
+ * guessing one:
+ *
+ *   echo 'bob_a0_hex=...' > /etc/modules.d/...  or  insmod ... bob_a0_hex=...
+ *
+ * The value is a list of hex bytes for the A0 page starting at offset 0, so a
+ * whole "save_bob" dump can be pasted in.  Bytes the operator does not supply
+ * keep their NVMEM value.
+ */
+static char *en7572_bob_a0_hex;
+module_param_named(bob_a0_hex, en7572_bob_a0_hex, charp, 0644);
+MODULE_PARM_DESC(bob_a0_hex,
+		 "Calibrated BOB A0 page as hex bytes (e.g. \"00 01 02 ...\")");
+
+static int en7572_apply_bob_a0_override(struct device *dev, struct en7572 *en)
+{
+	u8 *a0 = en->bob + EN7572_BOB_A0_BASE;
+	const char *cursor = en7572_bob_a0_hex;
+	unsigned int offset = 0;
+
+	if (!cursor)
+		return 0;
+
+	while (*cursor && offset < EN7572_BOB_A2_BASE) {
+		unsigned int high, low;
+
+		if (*cursor == ' ' || *cursor == ',' || *cursor == ':') {
+			cursor++;
+			continue;
+		}
+		if (hex_to_bin(*cursor) < 0)
+			break;
+		high = hex_to_bin(*cursor++);
+		if (hex_to_bin(*cursor) < 0)
+			break;
+		low = hex_to_bin(*cursor++);
+		a0[offset++] = (high << 4) | low;
+	}
+	if (offset <= EN7572_BOB_PGA_CAP) {
+		dev_warn(dev,
+			 "bob_a0_hex supplied %u bytes, which does not reach the receive codes at 0x%02x; keeping the NVMEM page\n",
+			 offset, EN7572_BOB_PGA_CAP);
+		return -EINVAL;
+	}
+
+	if (offset <= EN7572_BOB_CAL_LAST)
+		dev_info(dev,
+			 "bob_a0_hex covers %u of the %u calibration bytes; the rest keeps its NVMEM value\n",
+			 offset, EN7572_BOB_CAL_LAST + 1);
+	dev_info(dev, "BOB A0 replaced by bob_a0_hex (%u bytes)\n", offset);
+	return 0;
 }
 
 static void en7572_apply_tx_ddmi_fallback(struct device *dev, struct en7572 *en)
@@ -405,6 +469,7 @@ static int en7572_load_bob(struct device *dev, struct en7572 *en)
 	loaded = true;
 
 validate:
+	en7572_apply_bob_a0_override(dev, en);
 	en->bob_a0_valid = en7572_bob_table_valid(en->bob);
 	en->bob_a2_valid = en7572_bob_table_valid(en->bob + EN7572_BOB_A2_BASE);
 
@@ -418,6 +483,18 @@ validate:
 			"BOB A2 calibration area is empty; XG/XGS will use erased/default register codes\n");
 
 	en7572_apply_tx_ddmi_fallback(dev, en);
+
+	/*
+	 * The receive side of the 1G/2.5G path uses these four A0 bytes: TIA
+	 * bandwidth and gain, then PGA gain and capacitance.  Print them so an
+	 * uncalibrated page can be told apart from a miscalibrated one.
+	 */
+	dev_info(dev,
+		 "BOB A0 RX codes: tia_gain=0x%02x tia_bw=0x%02x pga_gain=0x%02x pga_cap=0x%02x\n",
+		 en7572_bob_u8(en, EN7572_BOB_A0_BASE, EN7572_BOB_TIA_GAIN),
+		 en7572_bob_u8(en, EN7572_BOB_A0_BASE, EN7572_BOB_TIA_BW),
+		 en7572_bob_u8(en, EN7572_BOB_A0_BASE, EN7572_BOB_PGA_GAIN),
+		 en7572_bob_u8(en, EN7572_BOB_A0_BASE, EN7572_BOB_PGA_CAP));
 
 	dev_info(dev, "BOB %s: A0=%s A2=%s\n",
 	         loaded ? "loaded from NVMEM" : "using erased fallback",
