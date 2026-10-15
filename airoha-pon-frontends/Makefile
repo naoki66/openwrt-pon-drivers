@@ -35,6 +35,9 @@ define KernelPackage/airoha-en7572/description
 endef
 
 define KernelPackage/airoha-en7572/install
+	$(INSTALL_DIR) $(1)/etc/lddla
+	$(INSTALL_DATA) $(CURDIR)/firmware/en7572_bob.conf \
+		$(1)/etc/lddla/en7572_bob.conf
 	$(INSTALL_DIR) $(1)/lib/firmware/airoha/en7572
 	$(INSTALL_DATA) $(CURDIR)/firmware/A60993.elf.pm \
 		$(1)/lib/firmware/airoha/en7572/A60993.elf.pm

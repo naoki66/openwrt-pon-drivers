@@ -182,36 +182,62 @@ MODULE_PARM_DESC(bob_a0_hex,
 /*
  * Boards that never had the 1G/2.5G path calibrated leave BOB A0 empty in
  * flash, while the vendor's own firmware keeps the page it programmed in
- * /etc/lddla/en7572_bob.conf (512 bytes: A0 in the first 256 bytes, A2 in the
- * second).  Use that page as the fallback for an empty A0 so a board that was
- * calibrated for another line mode still runs the 1G modes with the module's
- * own values instead of the erased register codes.
+ * a 512-byte file: A0 in the first 256 bytes, A2 in the second.  Use that page
+ * as the fallback for an empty A0 so a board that was calibrated for another
+ * line mode still runs the 1G modes with the module's own values instead of
+ * the erased register codes.
+ *
+ * The package installs the vendor page as the first name; the second one is
+ * the name the vendor's own 1G driver reads (airoha_sdk
+ * private/lddla/en7572_init.c) and the third is the path used when the page
+ * was dropped in by hand.
  */
-#define EN7572_BOB_CONF_PATH "/etc/lddla/en7572_bob.conf"
+static const char *const en7572_bob_conf_paths[] = {
+	"/etc/lddla/en7572_bob.conf",
+	"/etc/lddla/bob.conf",
+	"/etc/en7572_bob.conf",
+};
 
 static int en7572_load_bob_conf(struct device *dev, struct en7572 *en)
 {
-	loff_t pos = 0;
-	ssize_t size;
-	struct file *file;
+	u8 a0[EN7572_BOB_A2_BASE];
+	unsigned int index;
 
-	file = filp_open(EN7572_BOB_CONF_PATH, O_RDONLY, 0);
-	if (IS_ERR(file))
-		return PTR_ERR(file);
+	for (index = 0; index < ARRAY_SIZE(en7572_bob_conf_paths); index++) {
+		const char *path = en7572_bob_conf_paths[index];
+		loff_t pos = 0;
+		ssize_t size;
+		struct file *file;
 
-	size = kernel_read(file, en->bob, EN7572_BOB_A2_BASE, &pos);
-	filp_close(file, NULL);
-	if (size < 0)
-		return size;
-	if (size < EN7572_BOB_CAL_LAST + 1) {
-		dev_warn(dev, "%s holds only %zd bytes; ignored\n",
-			 EN7572_BOB_CONF_PATH, size);
-		return -EINVAL;
+		file = filp_open(path, O_RDONLY, 0);
+		if (IS_ERR(file))
+			continue;
+
+		size = kernel_read(file, a0, sizeof(a0), &pos);
+		filp_close(file, NULL);
+		if (size < 0) {
+			dev_warn(dev, "%s could not be read (%zd); ignored\n",
+				 path, size);
+			continue;
+		}
+		if (size < EN7572_BOB_CAL_LAST + 1) {
+			dev_warn(dev, "%s holds only %zd bytes; ignored\n",
+				 path, size);
+			continue;
+		}
+		if (!en7572_bob_table_valid(a0)) {
+			dev_warn(dev,
+				 "%s carries an empty A0 calibration area; ignored\n",
+				 path);
+			continue;
+		}
+
+		memcpy(en->bob + EN7572_BOB_A0_BASE, a0, sizeof(a0));
+		dev_info(dev, "BOB A0 taken from %s (%zd bytes)\n", path, size);
+		return 0;
 	}
 
-	dev_info(dev, "BOB A0 taken from %s (%zd bytes)\n",
-		 EN7572_BOB_CONF_PATH, size);
-	return 0;
+	return -ENOENT;
 }
 
 static int en7572_apply_bob_a0_override(struct device *dev, struct en7572 *en)
