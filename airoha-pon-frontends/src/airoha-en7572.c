@@ -4,6 +4,7 @@
 #include <linux/delay.h>
 #include <airoha-pon-frontend.h>
 #include <linux/firmware.h>
+#include <linux/fs.h>
 #include <linux/gpio/consumer.h>
 #include <linux/hex.h>
 #include <linux/i2c.h>
@@ -177,6 +178,41 @@ static char *en7572_bob_a0_hex;
 module_param_named(bob_a0_hex, en7572_bob_a0_hex, charp, 0644);
 MODULE_PARM_DESC(bob_a0_hex,
 		 "Calibrated BOB A0 page as hex bytes (e.g. \"00 01 02 ...\")");
+
+/*
+ * Boards that never had the 1G/2.5G path calibrated leave BOB A0 empty in
+ * flash, while the vendor's own firmware keeps the page it programmed in
+ * /etc/lddla/en7572_bob.conf (512 bytes: A0 in the first 256 bytes, A2 in the
+ * second).  Use that page as the fallback for an empty A0 so a board that was
+ * calibrated for another line mode still runs the 1G modes with the module's
+ * own values instead of the erased register codes.
+ */
+#define EN7572_BOB_CONF_PATH "/etc/lddla/en7572_bob.conf"
+
+static int en7572_load_bob_conf(struct device *dev, struct en7572 *en)
+{
+	loff_t pos = 0;
+	ssize_t size;
+	struct file *file;
+
+	file = filp_open(EN7572_BOB_CONF_PATH, O_RDONLY, 0);
+	if (IS_ERR(file))
+		return PTR_ERR(file);
+
+	size = kernel_read(file, en->bob, EN7572_BOB_A2_BASE, &pos);
+	filp_close(file, NULL);
+	if (size < 0)
+		return size;
+	if (size < EN7572_BOB_CAL_LAST + 1) {
+		dev_warn(dev, "%s holds only %zd bytes; ignored\n",
+			 EN7572_BOB_CONF_PATH, size);
+		return -EINVAL;
+	}
+
+	dev_info(dev, "BOB A0 taken from %s (%zd bytes)\n",
+		 EN7572_BOB_CONF_PATH, size);
+	return 0;
+}
 
 static int en7572_apply_bob_a0_override(struct device *dev, struct en7572 *en)
 {
@@ -469,6 +505,11 @@ static int en7572_load_bob(struct device *dev, struct en7572 *en)
 	loaded = true;
 
 validate:
+	/* Flash wins when the board carries its own A0; the vendor page is the
+	 * fallback and an explicit bob_a0_hex covers both.
+	 */
+	if (!en7572_bob_table_valid(en->bob))
+		en7572_load_bob_conf(dev, en);
 	en7572_apply_bob_a0_override(dev, en);
 	en->bob_a0_valid = en7572_bob_table_valid(en->bob);
 	en->bob_a2_valid = en7572_bob_table_valid(en->bob + EN7572_BOB_A2_BASE);
