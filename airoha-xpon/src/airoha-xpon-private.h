@@ -36,6 +36,12 @@ struct airoha_xpon_mode_info {
 	enum airoha_pon_frontend_mode frontend_mode;
 	enum airoha_xpon_control_protocol control_protocol;
 	bool mac_supported;
+	/*
+	 * Set for line modes this branch masks out.  The entry stays in the
+	 * table so mode names still resolve, but DTS, the xpon.mode bootarg
+	 * and netlink all refuse to select it.
+	 */
+	bool masked;
 };
 
 enum airoha_xpon_lifecycle {

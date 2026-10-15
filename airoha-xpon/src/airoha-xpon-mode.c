@@ -11,9 +11,18 @@
 #include "airoha-xpon-oam.h"
 #include "airoha-xpon-omci.h"
 
+/*
+ * Line modes this branch masks (see the "masked" flag) keep their table entry
+ * only so mode names still resolve for diagnostics; airoha_xpon_mode_parse()
+ * and airoha_xpon_set_mode_locked() refuse to select them.
+ */
 static const struct airoha_xpon_mode_info airoha_xpon_modes[] = {
 	{
 		/*
+		 * Masked: the GEPON receive engine is never started in GPON
+		 * mode, so the line stalls at O1.  The full line-mode set lives
+		 * on the keep-gpon-epon branch.
+		 *
 		 * GPON hardware is present (DTS "gpon" window, PCS GPON mode,
 		 * PON PHY GPON_MODE bit) and the G.984 activation path follows
 		 * the vendor stack shape (airoha_sdk xpon_1g, EN7581);
@@ -24,6 +33,7 @@ static const struct airoha_xpon_mode_info airoha_xpon_modes[] = {
 		.frontend_mode = AIROHA_PON_FRONTEND_MODE_GPON,
 		.control_protocol = AIROHA_XPON_CONTROL_OMCI,
 		.mac_supported = true,
+		.masked = true,
 	},
 	{
 		.mode = AIROHA_XPON_MODE_XGPON,
@@ -40,11 +50,17 @@ static const struct airoha_xpon_mode_info airoha_xpon_modes[] = {
 		.mac_supported = true,
 	},
 	{
+		/*
+		 * Masked: the EPON 1G/1G bring-up path is the one that used to
+		 * reset the whole board.  The code path itself is complete, it
+		 * is just kept out of reach of DTS, bootargs and netlink.
+		 */
 		.mode = AIROHA_XPON_MODE_EPON_1G,
 		.name = "epon-1g",
 		.frontend_mode = AIROHA_PON_FRONTEND_MODE_EPON_1G,
 		.control_protocol = AIROHA_XPON_CONTROL_OAM,
 		.mac_supported = true,
+		.masked = true,
 	},
 	{
 		.mode = AIROHA_XPON_MODE_EPON_10G_1G,
@@ -106,10 +122,12 @@ int airoha_xpon_mode_parse(const char *name, enum airoha_xpon_mode *mode)
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(airoha_xpon_modes); i++) {
-		if (!strcmp(airoha_xpon_modes[i].name, name)) {
-			*mode = airoha_xpon_modes[i].mode;
-			return 0;
-		}
+		if (strcmp(airoha_xpon_modes[i].name, name))
+			continue;
+		if (airoha_xpon_modes[i].masked)
+			return -EOPNOTSUPP;
+		*mode = airoha_xpon_modes[i].mode;
+		return 0;
 	}
 	return -EINVAL;
 }
@@ -129,7 +147,7 @@ int airoha_xpon_mode_get_default(struct device *dev,
 		if (ret)
 			return dev_err_probe(
 				dev, ret,
-				"invalid airoha,default-line-mode value\n");
+				"unsupported airoha,default-line-mode value\n");
 	}
 
 	chosen = of_find_node_by_path("/chosen");
@@ -160,7 +178,7 @@ int airoha_xpon_mode_get_default(struct device *dev,
 	kfree(args);
 	if (ret)
 		return dev_err_probe(
-			dev, ret, "invalid xpon.mode in kernel command line\n");
+			dev, ret, "unsupported xpon.mode in kernel command line\n");
 	return 0;
 }
 
@@ -198,6 +216,12 @@ int airoha_xpon_set_mode_locked(struct airoha_xpon *xpon,
 	next = airoha_xpon_mode_info(mode);
 	if (!next)
 		return -EINVAL;
+	if (next->masked) {
+		dev_info(xpon->dev,
+		         "PON line mode %s is masked in this build\n",
+		         next->name);
+		return -EOPNOTSUPP;
+	}
 	if (mode == xpon->configured_mode)
 		return 0;
 	xpon->configured_mode = mode;

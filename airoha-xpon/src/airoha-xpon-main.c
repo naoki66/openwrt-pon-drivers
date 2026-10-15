@@ -219,7 +219,7 @@ static int airoha_xpon_controller_start(void *priv)
 		goto out_unlock;
 	}
 	mode = airoha_xpon_mode_info(xpon->configured_mode);
-	if (!mode || !mode->mac_supported ||
+	if (!mode || mode->masked || !mode->mac_supported ||
 	    !airoha_pon_frontend_supports(xpon->frontend,
 	                                  mode->frontend_mode)) {
 		ret = -EOPNOTSUPP;

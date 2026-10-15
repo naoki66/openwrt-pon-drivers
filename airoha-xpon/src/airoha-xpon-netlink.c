@@ -146,6 +146,11 @@ static int airoha_xpon_genl_get_status(struct sk_buff *skb,
 static const struct nla_policy airoha_xpon_genl_policy[AIROHA_XPON_ATTR_MAX +
                                                        1] = {
 	[AIROHA_XPON_ATTR_IFINDEX] = { .type = NLA_U32 },
+	/*
+	 * The range spans the enum; masked modes (GPON, EPON 1G/1G) pass the
+	 * policy and are then refused by airoha_xpon_set_mode_locked() with
+	 * -EOPNOTSUPP.
+	 */
 	[AIROHA_XPON_ATTR_MODE] = NLA_POLICY_RANGE(
 		NLA_U8, AIROHA_XPON_MODE_GPON, AIROHA_XPON_MODE_EPON_10G_10G),
 	[AIROHA_XPON_ATTR_ACTIVE_MODE] = { .type = NLA_U8 },
