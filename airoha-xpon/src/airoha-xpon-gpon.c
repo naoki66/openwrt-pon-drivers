@@ -182,8 +182,9 @@ int airoha_xpon_gpon_prepare(struct airoha_xpon *xpon)
 	/*
 	 * GEPON_PHYSET10 is deliberately not programmed here. The 1.25G GEPON
 	 * PHY block only accepts writes after the XPON PHY top reset, which
-	 * gpon_start_rx() runs before its first GEPON access
-	 * (vendor order: xPON_Phy_Reset() then en7581_gepon_phy_dev_init()).
+	 * gpon_start_rx() runs before airoha_xpon_gpon_program_gepon_phy() makes
+	 * the first GEPON access (vendor order: xPON_Phy_Reset() then
+	 * en7581_gepon_phy_dev_init()).
 	 */
 	xpon->lifecycle = AIROHA_XPON_WAIT_OPTICAL_SIGNAL;
 
