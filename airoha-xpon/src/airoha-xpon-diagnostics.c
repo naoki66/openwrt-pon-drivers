@@ -119,6 +119,7 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 		                                  "unknown" };
 	struct airoha_pon_frontend_diagnostics optics = {};
 	struct nlattr *group;
+	const char *sync_name;
 	bool epon, active_epon;
 	int optics_error, ret = -EMSGSIZE;
 
@@ -131,6 +132,23 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	epon = airoha_xpon_mode_is_epon(xpon->active_mode_valid ?
 	                                        xpon->active_mode :
 	                                        xpon->configured_mode);
+	/*
+	 * GPON line readiness comes from the GEPON PHY status word; the XG-PON
+	 * digital sync state only tracks the 10G receive path.
+	 */
+	if (epon)
+		sync_name = "not-applicable";
+	else if (!xpon->rx_active)
+		sync_name = "hunt";
+	else if (xpon->active_mode_valid &&
+	         xpon->active_mode == AIROHA_XPON_MODE_GPON)
+		sync_name =
+			airoha_xpon_gpon_pcs_synced(xpon) ? "in-sync" : "hunt";
+	else
+		sync_name = airoha_xgpon_sync_name(FIELD_GET(
+			AIROHA_XGPON_PHY_RX_SYNC_MASK,
+			airoha_pon_phy_read(xpon,
+		                            AIROHA_XGPON_PHY_DBG_RX_SYNC_ST)));
 
 	group = nla_nest_start(reply, AIROHA_XPON_ATTR_LINE);
 	if (!group)
@@ -164,16 +182,7 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 					  xpon, AIROHA_XGPON_PHY_XG_PHY_STA) &
 	                          AIROHA_XGPON_PHY_PHYA_READY)))
 		goto out;
-	if (nla_put_string(
-		    reply, XPON_LINE_XGTC_SYNC,
-		    epon ? "not-applicable" :
-		    !xpon->rx_active ?
-			   "hunt" :
-			   airoha_xgpon_sync_name(FIELD_GET(
-				   AIROHA_XGPON_PHY_RX_SYNC_MASK,
-				   airoha_pon_phy_read(
-					   xpon,
-					   AIROHA_XGPON_PHY_DBG_RX_SYNC_ST)))))
+	if (nla_put_string(reply, XPON_LINE_XGTC_SYNC, sync_name))
 		goto out;
 	if (epon && nla_put_u8(reply, XPON_LINE_PCS_SYNC,
 	                       active_epon && xpon->rx_active &&

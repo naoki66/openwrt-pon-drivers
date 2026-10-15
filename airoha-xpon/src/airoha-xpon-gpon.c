@@ -125,6 +125,46 @@ static void airoha_xpon_gpon_program_identity(struct airoha_xpon *xpon)
 
 static void airoha_xpon_gpon_clear_tconts(struct airoha_xpon *xpon);
 
+/*
+ * Program the GEPON PHY CSRs for GPON.  The vendor does this in
+ * en7581_gepon_phy_dev_init() (xpon_phy_10g en7581.c) and in the EN7581
+ * branch of gpon_dev.c __gpon_dev_typeB_reset(), both before the PMA
+ * bring-up and with the same registers:
+ *
+ *   - GEPON_CSR_XPON_SETTING takes the transceiver's electrical setting.
+ *     en7581_set_trans_setting() writes the same IOT value in its GPON and
+ *     XEPON_1G_1G cases.
+ *   - PHYSET3 clears PHY_TX_EPON_CONT_MODE so the transmitter runs bursts.
+ *   - PHYSET10 selects GPON framing with GPON_MODE and PHY_GPON_DEMASK; the
+ *     de-mask bit only ever appears in the GPON path.
+ *   - PHYSET3 then pulses PHY_PLL_RST and PHY_COUNT_RST and restores the
+ *     value read after the burst-mode update.
+ */
+static void airoha_xpon_gpon_program_gepon_phy(struct airoha_xpon *xpon)
+{
+	u32 physet3;
+
+	airoha_pon_phy_write(xpon, AIROHA_GEPON_XPON_SETTING,
+	                     xpon->frontend_link.gepon_xpon_setting);
+
+	physet3 = airoha_pon_phy_read(xpon, AIROHA_GEPON_PHYSET3);
+	airoha_pon_phy_write(xpon, AIROHA_GEPON_PHYSET3,
+	                     physet3 & ~AIROHA_GEPON_PHY_TX_CONT_MODE);
+
+	airoha_pon_phy_update_bits(xpon, AIROHA_GEPON_PHYSET10,
+	                           AIROHA_GEPON_GPON_MODE |
+	                                   AIROHA_GEPON_GPON_DEMASK,
+	                           AIROHA_GEPON_GPON_MODE |
+	                                   AIROHA_GEPON_GPON_DEMASK);
+
+	physet3 = airoha_pon_phy_read(xpon, AIROHA_GEPON_PHYSET3);
+	airoha_pon_phy_write(xpon, AIROHA_GEPON_PHYSET3,
+	                     physet3 | AIROHA_GEPON_PHY_PLL_RST |
+	                             AIROHA_GEPON_PHY_COUNT_RST);
+	udelay(1);
+	airoha_pon_phy_write(xpon, AIROHA_GEPON_PHYSET3, physet3);
+}
+
 int airoha_xpon_gpon_prepare(struct airoha_xpon *xpon)
 {
 	/* gponDevResetCtrl(XPON_ENABLE): stop MBI/MPI, pulse the MAC reset. */
@@ -153,33 +193,34 @@ int airoha_xpon_gpon_prepare(struct airoha_xpon *xpon)
 int airoha_xpon_gpon_start_rx(struct airoha_xpon *xpon)
 {
 	enum airoha_pcs_pon_mode pcs_mode = AIROHA_PCS_PON_MODE_GPON;
-	bool retrain = xpon->pcs_profile_valid && xpon->pcs_profile == pcs_mode;
 	int ret;
 
-	if (retrain) {
-		ret = airoha_pcs_pon_retrain_rx(xpon->pcs);
-	} else {
-		/*
-		 * Vendor PON_SET_PHY_SCU_RST (en7581.c): re-initializing the XPON
-		 * PHY starts with xPON_Phy_Reset(), i.e. the SCU PHY top reset.
-		 * That reset restores the PHY defaults, so GPON_MODE is programmed
-		 * again right after it and before any other GEPON access, matching
-		 * en7581_gepon_phy_dev_init().
-		 */
-		ret = airoha_pcs_pon_phy_top_reset(xpon->pcs);
-		if (ret)
-			dev_warn(xpon->dev, "XPON PHY top reset failed: %d\n",
-			         ret);
-		airoha_pon_phy_update_bits(xpon, AIROHA_GEPON_PHYSET10,
-		                           AIROHA_GEPON_GPON_MODE,
-		                           AIROHA_GEPON_GPON_MODE);
-		ret = airoha_pcs_pon_config_rx(
-			xpon->pcs, pcs_mode, xpon->frontend_link.pma_xpon_setting0,
-			xpon->frontend_link.pma_xpon_setting1);
-		if (!ret) {
-			xpon->pcs_profile = pcs_mode;
-			xpon->pcs_profile_valid = true;
-		}
+	/*
+	 * Every GPON activation re-runs the full GEPON bring-up.  The vendor
+	 * has no GPON retrain step: xPON_Phy_Reset() (the SCU XPON PHY top
+	 * reset), en7581_gepon_phy_dev_init() and FIRST_PLUG_IN all run again,
+	 * both on the first activation and on every re-initialization through
+	 * PON_SET_PHY_SCU_RST (en7581.c).  The PCS retrain entry point skips
+	 * the top reset and runs the ethernet SerDes bring-up instead, so the
+	 * netdev down/up and fiber re-plug paths must not use it.
+	 */
+	ret = airoha_pcs_pon_phy_top_reset(xpon->pcs);
+	if (ret)
+		dev_warn(xpon->dev, "XPON PHY top reset failed: %d\n", ret);
+
+	/*
+	 * The top reset restores the PHY defaults, so the GEPON PHY CSRs are
+	 * programmed again right after it and before any other GEPON access,
+	 * matching en7581_gepon_phy_dev_init().
+	 */
+	airoha_xpon_gpon_program_gepon_phy(xpon);
+
+	ret = airoha_pcs_pon_config_rx(
+		xpon->pcs, pcs_mode, xpon->frontend_link.pma_xpon_setting0,
+		xpon->frontend_link.pma_xpon_setting1);
+	if (!ret) {
+		xpon->pcs_profile = pcs_mode;
+		xpon->pcs_profile_valid = true;
 	}
 	if (ret)
 		return ret;
@@ -190,8 +231,14 @@ int airoha_xpon_gpon_start_rx(struct airoha_xpon *xpon)
 	airoha_pon_phy_write(xpon, AIROHA_XGPON_PHY_INT_ENABLE, 0);
 	airoha_pon_phy_write(xpon, AIROHA_XGPON_PHY_INT_STATUS,
 	                     AIROHA_XGPON_PHY_INT_RX_MASK);
+	/*
+	 * RX_SYNC_CTRL[10:8] selects the digital receive mode: mode 0 is the 1G
+	 * PON path and the XG-PON driver programs mode 1, so the field is
+	 * cleared here instead of inheriting a previous XG-PON/XGS-PON session.
+	 */
 	airoha_pon_phy_update_bits(xpon, AIROHA_XGPON_PHY_RX_SYNC_CTRL,
-	                           AIROHA_XGPON_PHY_RX_ENABLE,
+	                           AIROHA_XGPON_PHY_RX_MODE_MASK |
+	                                   AIROHA_XGPON_PHY_RX_ENABLE,
 	                           AIROHA_XGPON_PHY_RX_ENABLE);
 	airoha_pon_phy_write(xpon, AIROHA_XGPON_PHY_INT_ENABLE,
 	                     AIROHA_XGPON_PHY_INT_RX_MASK);
@@ -228,16 +275,21 @@ void airoha_xpon_gpon_stop_rx(struct airoha_xpon *xpon)
 	airoha_xpon_gpon_clear_tconts(xpon);
 
 	/*
-	 * The MAC reset is the last step, after every MAC register access.
-	 * The vendor never touches the MAC with RSTCTRL1[31] asserted:
-	 * gponDevResetCtrl() (xpon_1g gpon_dev.c) and the reset ioctl
+	 * The MAC reset is the last step, after every MAC register access, and
+	 * it is a pulse.  The vendor never touches the MAC with RSTCTRL1[31]
+	 * asserted: gponDevResetCtrl() (xpon_1g gpon_dev.c) and the reset ioctl
 	 * (xpon_1g xpondrv.c) both pulse it as set -> 1us -> clear and only
 	 * then program the ONU-ID and T-CONTs.  clear_tconts() drives the
 	 * command port and polls AIROHA_GPON_TCONT_ID_16_31_STS, which the
-	 * MAC cannot answer while it is held in reset.
+	 * MAC cannot answer while it is held in reset.  Leaving it asserted
+	 * would also hand a reset MAC to the next start_control() on the
+	 * no-sync recovery path, which does not run prepare() again.
 	 */
 	regmap_set_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
 	                AIROHA_SCU_PON_MAC_RESET);
+	udelay(1);
+	regmap_clear_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
+	                  AIROHA_SCU_PON_MAC_RESET);
 	xpon->onu_state = AIROHA_XGPON_O1;
 	xpon->burst_profile_programmed = false;
 	xpon->rx_active = false;
@@ -967,10 +1019,18 @@ bool airoha_xpon_gpon_los(struct airoha_xpon *xpon)
 
 bool airoha_xpon_gpon_pcs_synced(struct airoha_xpon *xpon)
 {
-	u32 sync = airoha_pon_phy_read(xpon, AIROHA_XGPON_PHY_DBG_RX_SYNC_ST);
-
-	return FIELD_GET(AIROHA_XGPON_PHY_RX_SYNC_MASK, sync) ==
-	       AIROHA_XGPON_PHY_RX_SYNC_IN;
+	/*
+	 * The GEPON PHY reports line readiness through PHYSTA1[20:18] == 0x06.
+	 * en7581_gepon_phy_event_poll() and the PON_GET_PHY_IS_SYNC dispatch of
+	 * en7581_gepon_phy_get_api_dispatch() test exactly that field for GPON
+	 * and 1G-EPON alike, and the 1G-EPON driver already used it.  The
+	 * XG-PON digital sync state (DBG_RX_SYNC_ST) belongs to the 10G PHY
+	 * section of the shared window and stays in HUNT in GPON mode.  It is
+	 * reported by debug_pcs() for comparison.
+	 */
+	return FIELD_GET(AIROHA_GEPON_PHY_READY,
+	                 airoha_pon_phy_read(xpon, AIROHA_GEPON_PHYSTA1)) ==
+	       AIROHA_GEPON_PHY_READY_VALUE;
 }
 
 void airoha_xpon_gpon_update_omci_link(struct airoha_xpon *xpon)
@@ -997,11 +1057,15 @@ void airoha_xpon_gpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 	/*
 	 * Clear the T-CONTs while the MAC can still answer the command port,
 	 * then assert the reset.  See airoha_xpon_gpon_stop_rx() for the
-	 * vendor reference (gponDevResetCtrl() / xpondrv.c reset ioctl).
+	 * vendor reference (gponDevResetCtrl() / xpondrv.c reset ioctl); the
+	 * vendor pulses the reset and leaves it released.
 	 */
 	airoha_xpon_gpon_clear_tconts(xpon);
 	regmap_set_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
 	                AIROHA_SCU_PON_MAC_RESET);
+	udelay(1);
+	regmap_clear_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
+	                  AIROHA_SCU_PON_MAC_RESET);
 	xpon->mac_initialized = false;
 	xpon->onu_state = AIROHA_XGPON_O1;
 	xpon->burst_profile_programmed = false;
@@ -1081,11 +1145,17 @@ void airoha_xpon_gpon_debug_pcs(struct airoha_xpon *xpon, struct seq_file *m)
 	           "sfp_status: 0x%08x\n"
 	           "phy_ready: %d\n"
 	           "gpon_sync: %d\n"
+	           "gepon_phy_status: 0x%08x\n"
+	           "xg_rx_sync_state: %lu\n"
 	           "xg_continue_ctrl: 0x%08x\n",
 	           airoha_pon_phy_read(xpon, AIROHA_XGPON_PHY_SFP_STA),
 	           !!(airoha_pon_phy_read(xpon, AIROHA_XGPON_PHY_XG_PHY_STA) &
 	              AIROHA_XGPON_PHY_PHYA_READY),
 	           airoha_xpon_gpon_pcs_synced(xpon),
+	           airoha_pon_phy_read(xpon, AIROHA_GEPON_PHYSTA1),
+	           FIELD_GET(AIROHA_XGPON_PHY_RX_SYNC_MASK,
+	                     airoha_pon_phy_read(
+			     xpon, AIROHA_XGPON_PHY_DBG_RX_SYNC_ST)),
 	           airoha_pon_phy_read(xpon,
 	                               AIROHA_XGPON_PHY_XG_CONTINUE_CTRL));
 }

@@ -50,9 +50,10 @@
 	(AIROHA_XEPON_PCS_INT_SYNC_OK | AIROHA_XEPON_PCS_INT_SYNC_LOSS | \
 	 AIROHA_XEPON_PCS_INT_LASER_LOSS | AIROHA_XEPON_PCS_INT_NO_LASER_LOSS)
 
-/* XEPON_1G pairs the 10G MAC with the 1.25G GEPON PHY block. */
-#define AIROHA_GEPON_PHYSTA1               0x130
-#define AIROHA_GEPON_XPON_SETTING          0x138
+/*
+ * XEPON_1G pairs the 10G MAC with the 1.25G GEPON PHY block.  The registers
+ * that the GPON MAC driver shares live in airoha-xpon-private.h.
+ */
 #define AIROHA_GEPON_ERROR_BYTES           0x238
 #define AIROHA_GEPON_ERROR_CODEWORDS       0x23c
 #define AIROHA_GEPON_UNCORRECTED_CODEWORDS 0x240
@@ -63,8 +64,6 @@
 #define AIROHA_GEPON_INT_ENABLE            0x5f0
 #define AIROHA_GEPON_INT_CLEAR             0x5f4
 #define AIROHA_GEPON_INT_STATUS            0x5f8
-#define AIROHA_GEPON_PHY_READY             GENMASK(20, 18)
-#define AIROHA_GEPON_PHY_READY_VALUE       6
 #define AIROHA_GEPON_STA_LOS               BIT(0)
 #define AIROHA_GEPON_INT_LOS               BIT(0)
 #define AIROHA_GEPON_INT_LOF               BIT(1)
@@ -601,8 +600,17 @@ int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
 	bool retrain = xpon->pcs_profile_valid && xpon->pcs_profile == pcs_mode;
 	int ret;
 
-	if (airoha_xpon_epon_is_1g(xpon))
-		return airoha_xpon_epon_start_1g_rx(xpon, retrain);
+	if (airoha_xpon_epon_is_1g(xpon)) {
+		/*
+		 * The 1.25G GEPON block has no vendor retrain step: xPON_Phy_Reset()
+		 * and en7581_gepon_phy_dev_init() run again before every start
+		 * (phy_init.c pon_phy_mod_init(), en7581.c PON_SET_PHY_SCU_RST).
+		 * The PCS retrain entry point skips the XPON PHY top reset that the
+		 * GEPON window needs and runs the ethernet SerDes bring-up instead,
+		 * so the netdev down/up and fiber re-plug paths must not use it.
+		 */
+		return airoha_xpon_epon_start_1g_rx(xpon, false);
+	}
 
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_RX_CTRL,
