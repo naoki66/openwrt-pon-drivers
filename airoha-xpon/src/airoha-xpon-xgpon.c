@@ -407,8 +407,10 @@ airoha_xpon_xgpon_reset_and_enable_digital_rx(struct airoha_xpon *xpon)
 	int ret;
 
 	/* FIRST_PLUG_IN requires a 1 ms hold/release digital reset handoff. */
+	dev_info(xpon->dev, "XG-PON bring-up: RESET_CTRL hold\n");
 	airoha_xpon_xgpon_hold_digital_rx_reset(xpon);
 	usleep_range(1000, 1200);
+	dev_info(xpon->dev, "XG-PON bring-up: RESET_CTRL release\n");
 	ret = airoha_xpon_xgpon_release_digital_rx_reset(xpon);
 	if (ret)
 		return ret;
@@ -515,6 +517,25 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 	                   AIROHA_PCS_PON_MODE_XGPON;
 	retrain = xpon->pcs_profile_valid && xpon->pcs_profile == pcs_mode;
 	if (!retrain) {
+		/*
+		 * Vendor PON_SET_PHY_SCU_RST runs en7581_xgpon_pon_phy_reset()
+		 * whenever the PHY is re-initialized: it gates the PHY clocks,
+		 * switches WAN_SEL to a safe window, pulses the SCU XPON PHY top
+		 * reset and then pulses the digital RX reset.  A line mode change
+		 * leaves the PHY configured for the previous mode, so pulse the
+		 * same top reset before the PMA sequence instead of initializing
+		 * on top of the old mode.  A first activation keeps whatever the
+		 * bootloader set up.
+		 */
+		if (xpon->pcs_profile_valid && xpon->pcs_profile != pcs_mode) {
+			ret = airoha_pcs_pon_phy_top_reset(xpon->pcs);
+			if (ret)
+				dev_warn(xpon->dev,
+				         "XPON PHY top reset failed: %d\n", ret);
+			dev_info(xpon->dev,
+			         "line mode changed (%u -> %u); XPON PHY re-initialized\n",
+			         xpon->pcs_profile, pcs_mode);
+		}
 		ret = airoha_pcs_pon_config_rx(
 			xpon->pcs, pcs_mode,
 			xpon->frontend_link.pma_xpon_setting0,
@@ -545,7 +566,15 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 		if (!ret)
 			usleep_range(8000, 9000);
 	} else {
+		/*
+		 * These steps do nothing but print on the way through, and the
+		 * register access they name is where a mode change has been seen
+		 * to lose the console, so keep the markers until that is closed.
+		 */
+		dev_info(xpon->dev, "XG-PON bring-up: digital RX reset hold\n");
 		ret = airoha_xpon_xgpon_reset_and_enable_digital_rx(xpon);
+		dev_info(xpon->dev,
+		         "XG-PON bring-up: digital RX enabled (ret=%d)\n", ret);
 	}
 	if (ret)
 		return ret;
@@ -555,6 +584,7 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 	xpon->stats.rx_start_count++;
 	xpon->no_sync_since = jiffies;
 
+	dev_info(xpon->dev, "XG-PON bring-up: reading ONU-ID\n");
 	onu_id = airoha_xgpon_read(xpon, AIROHA_XGPON_ONU_ID);
 	dev_info(
 		xpon->dev,
