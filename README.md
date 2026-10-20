@@ -4,9 +4,7 @@ PON MAC and optical frontend drivers for Airoha AN7581/AN7583.
 
 Airoha AN7581/AN7583 的 PON MAC 与光前端驱动。
 
-Work in progress. APIs may change substantially.
 
-开发中，API 可能发生大幅变更。
 
 ## Optical frontends / 光前端
 
@@ -23,8 +21,8 @@ Work in progress. APIs may change substantially.
 | XG-PON | ✅️ |
 | XGS-PON | ✅️ |
 | 10G-EPON 10G/1G | ✅️ |
-| 10G-EPON 10G/10G | ❓ |
-| IGMP/MLD snooping | ⬜ |
+| 10G-EPON 10G/10G | ✅️ |
+| IGMP/MLD snooping | ❓ |
 
 - ✅ tested / 已测试
 - ❓ untested / 未测试
@@ -36,8 +34,7 @@ Work in progress. APIs may change substantially.
 IGMP/MLD snooping 已完成初步移植（`airoha-xpon-igmp.c`）：IGMPv1/v2/v3 +
 MLDv1/v2 报文解析、RCU 转发表、leave/aging 定时器、白名单 ACL 框架、
 netfilter PRE_ROUTING 钩子、genl 配置面。硬件卸载通过 AN7581 PPE 的
-`airoha_ppe_mc_update` API（`airoha_ppe_compat.h`），替代 SDK 的 MTK HNAT foe
-+ RTL8372n DAL。未编译、未真机验证；preview/rate-limit/MVLAN VLAN 翻译等
+`airoha_ppe_mc_update` API（`airoha_ppe_compat.h`），preview/rate-limit/MVLAN VLAN 翻译等
 SDK 高级功能尚未移植。
 
 Notes / 备注:
