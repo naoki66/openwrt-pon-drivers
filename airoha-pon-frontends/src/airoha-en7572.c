@@ -121,6 +121,9 @@ struct en7572 {
 	u16 chip_rev;
 	bool bob_a0_valid;
 	bool bob_a2_valid;
+	bool bob_a0_nvmem;
+	bool bob_a2_nvmem;
+	bool bob_a0_override;
 	bool prepared;
 	enum airoha_pon_frontend_mode prepared_mode;
 	bool tx_gate_enabled;
@@ -178,12 +181,12 @@ MODULE_PARM_DESC(bob_a0_hex,
 		 "Calibrated BOB A0 page as hex bytes (e.g. \"00 01 02 ...\")");
 
 /*
- * Boards that never had the 1G/2.5G path calibrated leave BOB A0 empty in
- * flash, while the vendor's own firmware keeps the page it programmed in
- * a 512-byte file: A0 in the first 256 bytes, A2 in the second.  Use that page
- * as the fallback for an empty A0 so a board that was calibrated for another
- * line mode still runs the 1G modes with the module's own values instead of
- * the erased register codes.
+ * Boards may leave one BOB page empty in flash, while the vendor's own
+ * firmware keeps the page it programmed in a 512-byte file: A0 in the first
+ * 256 bytes, A2 in the second.  Fill whichever page flash left empty from
+ * that file: it is the only calibration left for a board that carries no page
+ * of its own, while a mode on a calibrated board still prefers the page the
+ * board itself holds.
  *
  * The package installs the vendor page as the first name; the second one is
  * the name the vendor's own 1G driver reads (airoha_sdk
@@ -198,11 +201,14 @@ static const char *const en7572_bob_conf_paths[] = {
 
 static int en7572_load_bob_conf(struct device *dev, struct en7572 *en)
 {
-	u8 a0[EN7572_BOB_A2_BASE];
+	u8 table[EN7572_BOB_SIZE];
+	bool filled = false;
 	unsigned int index;
 
 	for (index = 0; index < ARRAY_SIZE(en7572_bob_conf_paths); index++) {
 		const char *path = en7572_bob_conf_paths[index];
+		const u8 *a2 = table + EN7572_BOB_A2_BASE;
+		bool a0_valid, a2_valid;
 		loff_t pos = 0;
 		ssize_t size;
 		struct file *file;
@@ -211,7 +217,8 @@ static int en7572_load_bob_conf(struct device *dev, struct en7572 *en)
 		if (IS_ERR(file))
 			continue;
 
-		size = kernel_read(file, a0, sizeof(a0), &pos);
+		memset(table, 0xff, sizeof(table));
+		size = kernel_read(file, table, sizeof(table), &pos);
 		filp_close(file, NULL);
 		if (size < 0) {
 			dev_warn(dev, "%s could not be read (%zd); ignored\n",
@@ -223,19 +230,40 @@ static int en7572_load_bob_conf(struct device *dev, struct en7572 *en)
 				 path, size);
 			continue;
 		}
-		if (!en7572_bob_table_valid(a0)) {
+
+		a0_valid = en7572_bob_table_valid(table);
+		a2_valid = false;
+		if (size >= EN7572_BOB_A2_BASE + EN7572_BOB_CAL_LAST + 1)
+			a2_valid = en7572_bob_table_valid(a2);
+		if (!a0_valid && !a2_valid) {
 			dev_warn(dev,
-				 "%s carries an empty A0 calibration area; ignored\n",
+				 "%s carries no calibrated BOB page; ignored\n",
 				 path);
 			continue;
 		}
 
-		memcpy(en->bob + EN7572_BOB_A0_BASE, a0, sizeof(a0));
-		dev_info(dev, "BOB A0 taken from %s (%zd bytes)\n", path, size);
-		return 0;
+		if (a0_valid && !en7572_bob_table_valid(en->bob)) {
+			memcpy(en->bob + EN7572_BOB_A0_BASE, table,
+			       EN7572_BOB_A2_BASE);
+			dev_info(dev, "BOB A0 taken from %s (%zd bytes)\n",
+				 path, size);
+			filled = true;
+		}
+		if (a2_valid &&
+		    !en7572_bob_table_valid(en->bob + EN7572_BOB_A2_BASE)) {
+			memcpy(en->bob + EN7572_BOB_A2_BASE, a2,
+			       EN7572_BOB_A2_BASE);
+			dev_info(dev, "BOB A2 taken from %s (%zd bytes)\n",
+				 path, size);
+			filled = true;
+		}
+
+		if (en7572_bob_table_valid(en->bob) &&
+		    en7572_bob_table_valid(en->bob + EN7572_BOB_A2_BASE))
+			break;
 	}
 
-	return -ENOENT;
+	return filled ? 0 : -ENOENT;
 }
 
 static int en7572_apply_bob_a0_override(struct device *dev, struct en7572 *en)
@@ -529,12 +557,16 @@ static int en7572_load_bob(struct device *dev, struct en7572 *en)
 	loaded = true;
 
 validate:
-	/* Flash wins when the board carries its own A0; the vendor page is the
-	 * fallback and an explicit bob_a0_hex covers both.
+	/* Flash wins when the board carries its own page; the vendor BOB file
+	 * supplies whichever page the board left empty, and an explicit
+	 * bob_a0_hex covers both.
 	 */
-	if (!en7572_bob_table_valid(en->bob))
+	en->bob_a0_nvmem = en7572_bob_table_valid(en->bob);
+	en->bob_a2_nvmem = en7572_bob_table_valid(en->bob + EN7572_BOB_A2_BASE);
+	if (!en->bob_a0_nvmem || !en->bob_a2_nvmem)
 		en7572_load_bob_conf(dev, en);
-	en7572_apply_bob_a0_override(dev, en);
+	if (en7572_bob_a0_hex && !en7572_apply_bob_a0_override(dev, en))
+		en->bob_a0_override = true;
 	en->bob_a0_valid = en7572_bob_table_valid(en->bob);
 	en->bob_a2_valid = en7572_bob_table_valid(en->bob + EN7572_BOB_A2_BASE);
 
@@ -758,6 +790,36 @@ static const char *en7572_mode_name(enum airoha_pon_frontend_mode mode)
 	}
 }
 
+/*
+ * The board's own calibrated page is the only profile that matches its BOSA;
+ * a page rebuilt from the vendor file carries another module's codes.  When
+ * the mode's page is empty in flash and the other page was calibrated there,
+ * run the mode from the calibrated page.  The vendor file stays the last
+ * resort for a board whose NVMEM carries no page at all.
+ */
+static int en7572_calibrated_base(struct en7572 *en, int base)
+{
+	int other;
+	bool base_nvmem;
+	bool other_nvmem;
+
+	if (base < 0)
+		return base;
+
+	/* bob_a0_hex is an explicit operator override for the 1G/2.5G path. */
+	if (base == EN7572_BOB_A0_BASE && en->bob_a0_override)
+		return base;
+
+	other = base == EN7572_BOB_A0_BASE ? EN7572_BOB_A2_BASE :
+					     EN7572_BOB_A0_BASE;
+	base_nvmem = base == EN7572_BOB_A0_BASE ? en->bob_a0_nvmem :
+						  en->bob_a2_nvmem;
+	other_nvmem = other == EN7572_BOB_A0_BASE ? en->bob_a0_nvmem :
+						    en->bob_a2_nvmem;
+
+	return base_nvmem || !other_nvmem ? base : other;
+}
+
 /* AdaptivePon() selects A2 for XG/XGS and A0 for XE/XES. IMOD/IAV/APC/ERC
  * affect TX bias, while TIA/PGA affect RX gain.
  */
@@ -765,13 +827,21 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
                           enum airoha_pon_frontend_mode mode)
 {
 	struct en7572 *en = airoha_pon_frontend_priv(frontend);
+	int requested;
 	int base;
 	u32 tia;
 	int ret;
 
-	base = en7572_bob_base(mode);
+	requested = en7572_bob_base(mode);
+	base = en7572_calibrated_base(en, requested);
 	if (base < 0)
 		return base;
+	if (base != requested)
+		dev_info(
+			&en->program->dev,
+			"BOB %s page is empty in flash; running from the calibrated %s profile\n",
+			requested == EN7572_BOB_A0_BASE ? "A0" : "A2",
+			base == EN7572_BOB_A0_BASE ? "A0" : "A2");
 
 	/*
 	 * AdaptivePon() truncates erased bytes to each register's field width.
@@ -929,8 +999,10 @@ en7572_get_diagnostics(struct airoha_pon_frontend *frontend,
 		                     AIROHA_PON_FRONTEND_DIAG_TX_POWER |
 		                     AIROHA_PON_FRONTEND_DIAG_RX_POWER;
 		diagnostics->tx_gate_enabled = en->tx_gate_enabled;
-		bob_base = en->prepared ? en7572_bob_base(en->prepared_mode) :
-		                          -EINVAL;
+		bob_base = en->prepared ?
+			en7572_calibrated_base(
+				en, en7572_bob_base(en->prepared_mode)) :
+			-EINVAL;
 		if ((bob_base == EN7572_BOB_A0_BASE && en->bob_a0_valid) ||
 		    (bob_base == EN7572_BOB_A2_BASE && en->bob_a2_valid) ||
 		    (bob_base < 0 && en->bob_a0_valid && en->bob_a2_valid))
