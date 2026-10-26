@@ -844,15 +844,24 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 			base == EN7572_BOB_A0_BASE ? "A0" : "A2");
 
 	/*
-	 * AdaptivePon() truncates erased bytes to each register's field width.
-	 * PON MAC retains control of burst timing with these default codes.
+	 * No calibrated page is available: AdaptivePon() would truncate the
+	 * erased 0xff bytes to each register's field width and drive the laser
+	 * with extreme IMOD/IAV codes.  Leave the analog settings to the MD32
+	 * defaults the stock firmware runs with, and still record the mode so the
+	 * TX burst gate can be armed.
 	 */
 	if ((base == EN7572_BOB_A0_BASE && !en->bob_a0_valid) ||
-	    (base == EN7572_BOB_A2_BASE && !en->bob_a2_valid))
+	    (base == EN7572_BOB_A2_BASE && !en->bob_a2_valid)) {
 		dev_warn(
 			&en->program->dev,
-			"preparing %s with an empty BOB table using stock-compatible register codes\n",
+			"BOB table for %s is empty; leaving the analog settings to the MD32 defaults\n",
 			en7572_mode_name(mode));
+		mutex_lock(&en->lock);
+		en->prepared_mode = mode;
+		en->prepared = true;
+		mutex_unlock(&en->lock);
+		return 0;
+	}
 
 	mutex_lock(&en->lock);
 	en->prepared = false;
