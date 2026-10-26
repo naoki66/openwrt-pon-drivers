@@ -142,7 +142,7 @@ void airoha_xpon_leds_update(struct airoha_xpon *xpon)
 {
 	struct airoha_xpon_leds *leds = xpon->leds;
 	enum airoha_xpon_led_state registration, los, online;
-	bool line_running, optical_signal;
+	bool line_running, optical_signal, epon, service_up;
 
 	if (!leds)
 		return;
@@ -150,17 +150,27 @@ void airoha_xpon_leds_update(struct airoha_xpon *xpon)
 	/* Optical loss uses a 500 ms blink period. */
 	line_running = READ_ONCE(xpon->lifecycle) != AIROHA_XPON_STOPPED;
 	optical_signal = READ_ONCE(xpon->optical_signal);
+	epon = READ_ONCE(xpon->active_mode_valid) &&
+	       airoha_xpon_mode_is_epon(READ_ONCE(xpon->active_mode));
+	/*
+	 * EPON 没有 OMCI，service_ready 只由用户态在 CTC 认证后写入，
+	 * 普通 MPCP 注册 + PPPoE 的线路不会更新它。EPON 以 LLID0 注册完成为
+	 * 在线判据；GPON 仍使用用户态发布的数据通路就绪状态。
+	 */
+	if (epon)
+		service_up = READ_ONCE(xpon->epon.mpcp_state) ==
+			     AIROHA_EPON_MPCP_REGISTERED;
+	else
+		service_up = READ_ONCE(xpon->service_ready);
 	los = line_running && !optical_signal ? AIROHA_XPON_LED_SLOW_BLINK :
 	                                        AIROHA_XPON_LED_OFF;
-	online = line_running && optical_signal &&
-	                         READ_ONCE(xpon->service_ready) ?
+	online = line_running && optical_signal && service_up ?
 	                 AIROHA_XPON_LED_ON :
 	                 AIROHA_XPON_LED_OFF;
 
 	if (!line_running || !optical_signal) {
 		registration = AIROHA_XPON_LED_OFF;
-	} else if (READ_ONCE(xpon->active_mode_valid) &&
-	           airoha_xpon_mode_is_epon(READ_ONCE(xpon->active_mode))) {
+	} else if (epon) {
 		/* A valid LLID marks completed EPON MPCP registration. */
 		registration = READ_ONCE(xpon->epon.mpcp_state) ==
 		                               AIROHA_EPON_MPCP_REGISTERED ?
