@@ -94,6 +94,17 @@ enum airoha_xpon_registration_attr {
 	XPON_REGISTRATION_UPSTREAM_TX_ARMED,
 	XPON_REGISTRATION_SERIAL_CONFIGURED,
 	XPON_REGISTRATION_REGISTRATION_ID_CONFIGURED,
+	/*
+	 * CONFIGURED reports the identity latched by the current line epoch, which
+	 * is what PLOAM transmits.  PENDING reports what the next line start will
+	 * arm, and CHANGED says the two differ, so userspace can tell "armed" from
+	 * "set but waiting for a line restart" instead of treating CONFIGURED=0 as
+	 * "nothing was ever configured".
+	 */
+	XPON_REGISTRATION_SERIAL_PENDING,
+	XPON_REGISTRATION_REGISTRATION_ID_PENDING,
+	XPON_REGISTRATION_SERIAL_CHANGED,
+	XPON_REGISTRATION_REGISTRATION_ID_CHANGED,
 };
 
 enum airoha_xpon_datapath_attr {

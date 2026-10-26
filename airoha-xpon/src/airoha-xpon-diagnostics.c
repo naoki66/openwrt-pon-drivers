@@ -9,6 +9,7 @@
 #include <linux/minmax.h>
 #include <linux/netdevice.h>
 #include <linux/seq_file.h>
+#include <linux/string.h>
 #include <net/netlink.h>
 
 #include "airoha-xpon-private.h"
@@ -125,6 +126,7 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	struct nlattr *group;
 	const char *sync_name;
 	bool epon, active_epon;
+	bool serial_changed, registration_id_changed;
 	int optics_error, ret = -EMSGSIZE;
 
 	/* Read I2C telemetry outside the line-state lock used by protocol IRQs. */
@@ -133,6 +135,26 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	mutex_lock(&xpon->state_lock);
 	active_epon = xpon->active_mode_valid &&
 	              airoha_xpon_mode_is_epon(xpon->active_mode);
+	/*
+	 * The pending identity is what the next line start arms; the active one is
+	 * the epoch PLOAM and userspace authentication observe.  Comparing them
+	 * lets the status reply say "applied" or "waiting for a line restart"
+	 * instead of leaving CONFIGURED=0 ambiguous.
+	 */
+	serial_changed =
+		xpon->identity.pending_identity.serial_configured !=
+			xpon->identity.active_identity.serial_configured ||
+		memcmp(xpon->identity.pending_identity.serial_number,
+		       xpon->identity.active_identity.serial_number,
+		       sizeof(xpon->identity.pending_identity.serial_number)) != 0;
+	registration_id_changed =
+		xpon->identity.pending_identity.registration_id_configured !=
+			xpon->identity.active_identity
+				.registration_id_configured ||
+		memcmp(xpon->identity.pending_identity.registration_id,
+		       xpon->identity.active_identity.registration_id,
+		       sizeof(xpon->identity.pending_identity.registration_id)) !=
+			0;
 	epon = airoha_xpon_mode_is_epon(xpon->active_mode_valid ?
 	                                        xpon->active_mode :
 	                                        xpon->configured_mode);
@@ -268,6 +290,20 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	if (nla_put_u8(
 		    reply, XPON_REGISTRATION_REGISTRATION_ID_CONFIGURED,
 		    xpon->identity.active_identity.registration_id_configured))
+		goto out;
+	if (nla_put_u8(reply, XPON_REGISTRATION_SERIAL_PENDING,
+	               xpon->identity.pending_identity.serial_configured))
+		goto out;
+	if (nla_put_u8(
+		    reply, XPON_REGISTRATION_REGISTRATION_ID_PENDING,
+		    xpon->identity.pending_identity.registration_id_configured))
+		goto out;
+	if (nla_put_u8(reply, XPON_REGISTRATION_SERIAL_CHANGED,
+	               serial_changed))
+		goto out;
+	if (nla_put_u8(reply,
+	               XPON_REGISTRATION_REGISTRATION_ID_CHANGED,
+	               registration_id_changed))
 		goto out;
 	nla_nest_end(reply, group);
 

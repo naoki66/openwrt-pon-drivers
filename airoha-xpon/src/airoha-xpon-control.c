@@ -159,6 +159,29 @@ static ssize_t active_serial_number_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(active_serial_number);
 
+static ssize_t active_registration_id_show(struct device *dev,
+                                           struct device_attribute *attr,
+                                           char *buf)
+{
+	struct airoha_xpon *xpon = dev_get_drvdata(dev);
+	struct airoha_xpon_identity active;
+
+	/*
+	 * The pending attribute is what the next line start will arm; this one is
+	 * the credential the running epoch actually transmits, so the two can be
+	 * compared without guessing.
+	 */
+	mutex_lock(&xpon->state_lock);
+	active = xpon->identity.active_identity;
+	mutex_unlock(&xpon->state_lock);
+	if (!active.registration_id_configured)
+		return sysfs_emit(buf, "default-zero\n");
+	return sysfs_emit(buf, "%*phN\n", 36, active.registration_id);
+}
+/* Same protection as the pending attribute: this is a credential. */
+static DEVICE_ATTR(active_registration_id, 0400, active_registration_id_show,
+                   NULL);
+
 static ssize_t omci_msk_store(struct device *dev, struct device_attribute *attr,
                               const char *buf, size_t count)
 {
@@ -339,6 +362,7 @@ static struct attribute *airoha_xpon_attrs[] = {
 	&dev_attr_serial_number.attr,
 	&dev_attr_active_serial_number.attr,
 	&dev_attr_registration_id.attr,
+	&dev_attr_active_registration_id.attr,
 	&dev_attr_omci_msk.attr,
 	&dev_attr_data_path.attr,
 	&dev_attr_service_ready.attr,
