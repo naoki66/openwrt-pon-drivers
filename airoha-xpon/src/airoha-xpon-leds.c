@@ -186,9 +186,8 @@ void airoha_xpon_leds_update(struct airoha_xpon *xpon)
 		 *   O4 (ranging)        SLOW             1   Hz - ranging in progress
 		 *   O5 (operation)      ON               steady - service up
 		 *   O6 (pop-up)         HEARTBEAT        1 Hz pulse - LOS pop-up, may recover
-		 *   O7 (emergency stop) EXTREMELY_SLOW   0.25 Hz - link torn down, awaiting
-		                                              re-registration (still lit so
-		                                              the user sees the ONU is alive)
+		 *   O7 (emergency stop) OFF              steady off - upstream disabled by
+		                                              the OLT until serial re-enabled
 		 */
 		switch (READ_ONCE(xpon->onu_state)) {
 		case AIROHA_XGPON_O1:
@@ -210,7 +209,8 @@ void airoha_xpon_leds_update(struct airoha_xpon *xpon)
 			registration = AIROHA_XPON_LED_HEARTBEAT;
 			break;
 		case AIROHA_XGPON_O7:
-			registration = AIROHA_XPON_LED_EXTREMELY_SLOW_BLINK;
+			/* Emergency stop: upstream stays off until the OLT re-enables. */
+			registration = AIROHA_XPON_LED_OFF;
 			break;
 		default:
 			registration = AIROHA_XPON_LED_FAST_BLINK;

@@ -40,7 +40,10 @@ static const char *airoha_xpon_lifecycle_name(enum airoha_xpon_lifecycle state)
 static const char *
 airoha_xgpon_onu_state_name(enum airoha_xgpon_onu_state state)
 {
-	/* O1..O7 come from G.987.2; the hardware ACTIVATION_ST holds the number. */
+	/*
+	 * O1..O7 come from G.987.2. O2/O3 share ACTIVATION_ST value 2 and O6 has
+	 * no register encoding, so the software state is authoritative here.
+	 */
 	switch (state) {
 	case AIROHA_XGPON_O1:
 		return "O1";
