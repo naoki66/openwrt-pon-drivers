@@ -521,6 +521,25 @@ int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
 	bool retrain = xpon->pcs_profile_valid && xpon->pcs_profile == pcs_mode;
 	int ret;
 
+	/*
+	 * A line mode change leaves the PHY configured for the previous mode.
+	 * The vendor 10G-EPON table runs en7581_xepon_pon_phy_reset() on every
+	 * re-initialization: it gates the PHY clocks, switches WAN_SEL to a safe
+	 * window, pulses the SCU XPON PHY top reset and then the digital RX
+	 * reset.  Pulse the same top reset before the first PCS access here, so
+	 * this direction (XG-PON to 10G-EPON) does not initialize on top of the
+	 * old profile.  A first activation keeps the bootloader configuration.
+	 */
+	if (xpon->pcs_profile_valid && xpon->pcs_profile != pcs_mode) {
+		ret = airoha_pcs_pon_phy_top_reset(xpon->pcs);
+		if (ret)
+			dev_warn(xpon->dev,
+			         "XPON PHY top reset failed: %d\n", ret);
+		dev_info(xpon->dev,
+		         "line mode changed (%u -> %u); XPON PHY re-initialized\n",
+		         xpon->pcs_profile, pcs_mode);
+	}
+
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_RX_CTRL,
 	                     AIROHA_XEPON_PCS_RX_DISABLE);
