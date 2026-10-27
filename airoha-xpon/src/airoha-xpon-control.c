@@ -18,13 +18,23 @@ static size_t airoha_xpon_trimmed_length(const char *buf, size_t count)
 	return count;
 }
 
+/*
+ * The identity attributes only touch the in-memory latch; they never program
+ * hardware.  They must not queue behind state_lock, which the driver holds
+ * across the whole XPON PHY re-initialization window: a blocking store there
+ * would stay stuck for as long as the PHY does, taking the init script and
+ * LuCI down with it.  Refuse with -EBUSY instead, and let the caller retry
+ * once the line is up again.  The same lock still serializes these attributes
+ * against the ndo_open latch, so the ordering rules do not change.
+ */
 static ssize_t serial_number_show(struct device *dev,
                                   struct device_attribute *attr, char *buf)
 {
 	struct airoha_xpon *xpon = dev_get_drvdata(dev);
 	struct airoha_xpon_identity pending;
 
-	mutex_lock(&xpon->state_lock);
+	if (!mutex_trylock(&xpon->state_lock))
+		return -EBUSY;
 	pending = xpon->identity.pending_identity;
 	mutex_unlock(&xpon->state_lock);
 
@@ -42,7 +52,8 @@ static ssize_t serial_number_store(struct device *dev,
 	char value[17];
 	size_t len = airoha_xpon_trimmed_length(buf, count);
 
-	mutex_lock(&xpon->state_lock);
+	if (!mutex_trylock(&xpon->state_lock))
+		return -EBUSY;
 	next = xpon->identity.pending_identity;
 	if (sysfs_streq(buf, "default")) {
 		next.serial_configured =
@@ -87,7 +98,8 @@ static ssize_t registration_id_show(struct device *dev,
 	struct airoha_xpon *xpon = dev_get_drvdata(dev);
 	struct airoha_xpon_identity pending;
 
-	mutex_lock(&xpon->state_lock);
+	if (!mutex_trylock(&xpon->state_lock))
+		return -EBUSY;
 	pending = xpon->identity.pending_identity;
 	mutex_unlock(&xpon->state_lock);
 
@@ -105,7 +117,8 @@ static ssize_t registration_id_store(struct device *dev,
 	char value[73];
 	size_t len = airoha_xpon_trimmed_length(buf, count);
 
-	mutex_lock(&xpon->state_lock);
+	if (!mutex_trylock(&xpon->state_lock))
+		return -EBUSY;
 	next = xpon->identity.pending_identity;
 	if (sysfs_streq(buf, "default")) {
 		next.registration_id_configured =
@@ -150,7 +163,8 @@ static ssize_t active_serial_number_show(struct device *dev,
 	 * PLOAM and userspace authentication must observe the identity latched
 	 * by the same ndo_open epoch.
 	 */
-	mutex_lock(&xpon->state_lock);
+	if (!mutex_trylock(&xpon->state_lock))
+		return -EBUSY;
 	active = xpon->identity.active_identity;
 	mutex_unlock(&xpon->state_lock);
 	if (!active.serial_configured)
@@ -171,7 +185,8 @@ static ssize_t active_registration_id_show(struct device *dev,
 	 * the credential the running epoch actually transmits, so the two can be
 	 * compared without guessing.
 	 */
-	mutex_lock(&xpon->state_lock);
+	if (!mutex_trylock(&xpon->state_lock))
+		return -EBUSY;
 	active = xpon->identity.active_identity;
 	mutex_unlock(&xpon->state_lock);
 	if (!active.registration_id_configured)
