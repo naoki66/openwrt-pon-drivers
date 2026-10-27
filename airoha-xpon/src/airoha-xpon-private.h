@@ -365,6 +365,12 @@ struct airoha_xpon {
 	bool service_ready;
 	bool stopping;
 	bool active_mode_valid;
+	/*
+	 * line_started stays set once the line has been activated in this boot.
+	 * The XPON PHY cannot switch profile in place, so a configured mode that
+	 * differs from active_mode is only honoured by the next cold start.
+	 */
+	bool line_started;
 };
 
 /*

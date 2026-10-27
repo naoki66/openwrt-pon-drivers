@@ -206,9 +206,24 @@ static int airoha_xpon_controller_start(void *priv)
 		xpon->last_start_error = ret;
 		goto out_unlock;
 	}
+	/*
+	 * Re-initializing the PMA/PCS for another line profile in place hangs the
+	 * PCS register bus on this hardware, so the mode latched at the first
+	 * activation is kept until the next cold start.
+	 */
+	if (xpon->line_started && xpon->configured_mode != xpon->active_mode) {
+		dev_err(xpon->dev,
+		        "PON line mode %s requires a reboot (active %s); refusing in-place XPON PHY re-initialization\n",
+		        mode->name,
+		        airoha_xpon_mode_name(xpon->active_mode));
+		ret = -EBUSY;
+		xpon->last_start_error = ret;
+		goto out_unlock;
+	}
 	xpon->stopping = false;
 	xpon->active_mode = xpon->configured_mode;
 	xpon->active_mode_valid = true;
+	xpon->line_started = true;
 	xpon->identity.active_identity = xpon->identity.pending_identity;
 	xpon->last_start_error = 0;
 	atomic_set(&xpon->phy_events, 0);

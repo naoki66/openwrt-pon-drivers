@@ -188,8 +188,20 @@ int airoha_xpon_set_mode_locked(struct airoha_xpon *xpon,
 	    xpon->lifecycle != AIROHA_XPON_STOPPED) {
 		dev_info(
 			xpon->dev,
-			"PON line mode %s will take effect on the next interface activation\n",
+			"PON line mode %s will take effect on the next activation\n",
 			next->name);
+		return 0;
+	}
+	/*
+	 * The setting is persisted so the next boot selects it, but a running
+	 * line cannot be re-initialized for another profile without a reboot.
+	 */
+	if (xpon->line_started && mode != xpon->active_mode) {
+		dev_warn(
+			xpon->dev,
+			"PON line mode %s requires a reboot to replace active mode %s\n",
+			next->name,
+			airoha_xpon_mode_name(xpon->active_mode));
 		return 0;
 	}
 
