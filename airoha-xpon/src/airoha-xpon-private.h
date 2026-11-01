@@ -338,6 +338,8 @@ struct airoha_xpon {
 	atomic_t rx_stall_pending;
 	bool rx_stall_armed;
 	bool rx_stall_sampled;
+	/* An MBI overrun was seen for this epoch; RX silence is then conclusive. */
+	bool rx_stall_overrun;
 	unsigned long rx_stall_since;
 	unsigned long rx_stall_backoff_until;
 	unsigned int rx_stall_restarts;

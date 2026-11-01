@@ -927,6 +927,7 @@ bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 	if (atomic_xchg(&xpon->rx_stall_pending, 0)) {
 		xpon->rx_stall_armed = true;
 		xpon->rx_stall_sampled = false;
+		xpon->rx_stall_overrun = true;
 		xpon->rx_stall_since = jiffies;
 	}
 
@@ -937,6 +938,7 @@ bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 	if (!xpon->rx_active || !xpon->mac_initialized ||
 	    xpon->onu_state != AIROHA_XGPON_O5) {
 		xpon->rx_stall_armed = false;
+		xpon->rx_stall_overrun = false;
 		return false;
 	}
 
@@ -953,15 +955,20 @@ bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 	/* Receive progress resumes by itself once the data path recovers. */
 	if (stats.rx_packets_delivered != xpon->rx_stall_rx_base) {
 		xpon->rx_stall_armed = false;
+		xpon->rx_stall_overrun = false;
 		return false;
 	}
 
 	/*
-	 * Silence alone is not a stall: an idle line receives nothing.  Only hold
-	 * the window open while the host keeps submitting upstream traffic, which
-	 * is what a downstream reply would answer.
+	 * Silence alone is not a stall: an idle line receives nothing.  Hold the
+	 * window open while the host keeps submitting upstream traffic, which is
+	 * what a downstream reply would answer -- and also once an MBI overrun has
+	 * been seen for this epoch.  A wedged receive path dries the upstream up
+	 * too, because nothing acknowledges the host's data, so requiring TX
+	 * progress would let the very stall this watchdog exists for escape.
 	 */
-	if (stats.tx_packets_submitted == xpon->rx_stall_tx_base) {
+	if (stats.tx_packets_submitted == xpon->rx_stall_tx_base &&
+	    !xpon->rx_stall_overrun) {
 		xpon->rx_stall_since = jiffies;
 		return false;
 	}
@@ -971,6 +978,7 @@ bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 		return false;
 
 	xpon->rx_stall_armed = false;
+	xpon->rx_stall_overrun = false;
 	if (time_before(jiffies, xpon->rx_stall_backoff_until))
 		return false;
 
@@ -1000,6 +1008,7 @@ void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 	atomic_set(&xpon->rx_stall_pending, 0);
 	xpon->rx_stall_armed = false;
 	xpon->rx_stall_sampled = false;
+	xpon->rx_stall_overrun = false;
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_ENABLE, 0);
 	xpon->xgpon_irq_enabled = false;
 	synchronize_irq(xpon->mac_irq);
