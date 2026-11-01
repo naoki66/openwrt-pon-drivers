@@ -415,6 +415,11 @@ static int pon_line_debug_show(struct seq_file *m, void *unused)
 	           "data_path_configured: %d\n"
 	           "service_ready: %d\n"
 	           "rx_start_count: %u\n"
+	           "rx_mbi_overrun_irqs: %u\n"
+	           "rx_mbi_overrun_storm: %d\n"
+	           "rx_mbi_overrun_storm_count: %u\n"
+	           "rx_stall_armed: %d\n"
+	           "rx_stall_restarts: %u\n"
 	           "pcs_profile: %s\n",
 	           airoha_xpon_mode_name(xpon->configured_mode),
 	           xpon->active_mode_valid ?
@@ -424,6 +429,11 @@ static int pon_line_debug_show(struct seq_file *m, void *unused)
 	           xpon->last_start_error, xpon->optical_signal,
 	           xpon->rx_active, xpon->tx_armed, xpon->data_path.configured,
 	           xpon->service_ready, xpon->stats.rx_start_count,
+	           xpon->stats.rx_mbi_header_overrun_irq_count +
+	                   xpon->stats.rx_mbi_payload_overrun_irq_count,
+	           xpon->rx_mbi_overrun_storm,
+	           xpon->stats.rx_mbi_overrun_storm_count, xpon->rx_stall_armed,
+	           xpon->rx_stall_restarts,
 	           xpon->pcs_profile_valid ?
 	                   airoha_xpon_pcs_profile_name(xpon->pcs_profile) :
 	                   "none");

@@ -472,11 +472,46 @@ irqreturn_t airoha_xpon_xgpon_irq(struct airoha_xpon *xpon)
 		airoha_xgpon_write(xpon, AIROHA_XGPON_TX_ERR_STS, U32_MAX);
 		airoha_xgpon_write(xpon, AIROHA_XGPON_RX_ERR_STS, U32_MAX);
 		airoha_xgpon_write(xpon, AIROHA_XGPON_DBG_BWM_CHK_STS, U32_MAX);
+		/* Retire the summary bits after their detail registers, as the clear
+		 * helper does: clearing FIFO_ERR_STS re-asserts INT_FIFO_ERROR while the
+		 * overrun is still live.
+		 */
+		airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
+		                   AIROHA_XGPON_INT_ERROR_MASK);
 		dev_warn_ratelimited(
 			xpon->dev,
 			"XG-PON MAC error: int=0x%08x fifo=0x%08x tx=0x%08x rx=0x%08x bwm=0x%08x\n",
 			(u32)(events & AIROHA_XGPON_INT_ERROR_MASK), fifo_error,
 			tx_error, rx_error, bwm_check);
+
+		/*
+		 * A latched event retires with the write-one-to-clear; a live MBI
+		 * overrun does not, because the MAC keeps refilling the FIFOs.  Read the
+		 * detail register back and mask the error IRQ after a short streak so
+		 * the ISR storm stops; the RX stall watchdog armed above owns the
+		 * recovery.
+		 */
+		if ((fifo_error & (AIROHA_XGPON_FIFO_ERR_RX_MBI_HEADER_OVERRUN |
+		                   AIROHA_XGPON_FIFO_ERR_RX_MBI_PAYLOAD_OVERRUN)) &&
+		    (airoha_xgpon_read(xpon, AIROHA_XGPON_FIFO_ERR_STS) &
+		     (AIROHA_XGPON_FIFO_ERR_RX_MBI_HEADER_OVERRUN |
+		      AIROHA_XGPON_FIFO_ERR_RX_MBI_PAYLOAD_OVERRUN))) {
+			xpon->rx_mbi_overrun_streak++;
+			if (xpon->rx_mbi_overrun_streak >=
+			            AIROHA_XPON_MBI_OVERRUN_STREAK &&
+			    !xpon->rx_mbi_overrun_storm) {
+				xpon->rx_mbi_overrun_storm = true;
+				xpon->rx_mbi_overrun_masked = jiffies;
+				xpon->stats.rx_mbi_overrun_storm_count++;
+				airoha_xgpon_update_bits(xpon, AIROHA_XGPON_INT_ENABLE,
+				                         AIROHA_XGPON_INT_FIFO_ERROR, 0);
+				dev_warn(xpon->dev,
+				         "XG-PON MBI RX FIFO overrun survives the W1C clear; masking the error IRQ for %u ms\n",
+				         AIROHA_XPON_MBI_OVERRUN_MASK_MS);
+			}
+		} else {
+			xpon->rx_mbi_overrun_streak = 0;
+		}
 
 		if ((events & AIROHA_XGPON_INT_TX_ERROR) &&
 		    (tx_error & AIROHA_XGPON_TX_ERR_LATE_START)) {
@@ -658,6 +693,9 @@ static int airoha_xpon_xgpon_start_control(struct airoha_xpon *xpon)
 	                   AIROHA_XGPON_INT_ACTIVATION_MASK |
 	                           AIROHA_XGPON_INT_FIFO_ERROR);
 	xpon->xgpon_irq_enabled = true;
+	/* A new epoch re-enables the FIFO error IRQ that a storm masked. */
+	xpon->rx_mbi_overrun_storm = false;
+	xpon->rx_mbi_overrun_streak = 0;
 	xpon->mac_initialized = true;
 	xpon->lifecycle = AIROHA_XPON_PROTOCOL_ACTIVATING;
 
@@ -869,6 +907,22 @@ bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 	unsigned long window;
 
 	lockdep_assert_held(&xpon->state_lock);
+
+	/*
+	 * The IRQ masks the FIFO error interrupt during an overrun storm.  Restore
+	 * it after the grace window so a later overrun can arm this watchdog again;
+	 * a still live overrun re-masks it after the next streak.
+	 */
+	if (xpon->rx_mbi_overrun_storm &&
+	    time_after(jiffies, xpon->rx_mbi_overrun_masked +
+	                        msecs_to_jiffies(AIROHA_XPON_MBI_OVERRUN_MASK_MS))) {
+		xpon->rx_mbi_overrun_storm = false;
+		xpon->rx_mbi_overrun_streak = 0;
+		if (xpon->xgpon_irq_enabled)
+			airoha_xgpon_update_bits(xpon, AIROHA_XGPON_INT_ENABLE,
+			                         AIROHA_XGPON_INT_FIFO_ERROR,
+			                         AIROHA_XGPON_INT_FIFO_ERROR);
+	}
 
 	if (atomic_xchg(&xpon->rx_stall_pending, 0)) {
 		xpon->rx_stall_armed = true;

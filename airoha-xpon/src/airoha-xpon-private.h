@@ -226,6 +226,8 @@ struct airoha_xpon_stats {
 	unsigned int mac_error_irq_count;
 	unsigned int rx_mbi_header_overrun_irq_count;
 	unsigned int rx_mbi_payload_overrun_irq_count;
+	/* Overruns that survived a write-one-to-clear and needed an IRQ mask. */
+	unsigned int rx_mbi_overrun_storm_count;
 	unsigned int tx_late_error_count;
 	unsigned int tx_resync_count;
 	unsigned int tx_resync_failure_count;
@@ -341,6 +343,15 @@ struct airoha_xpon {
 	unsigned int rx_stall_restarts;
 	u64 rx_stall_rx_base;
 	u64 rx_stall_tx_base;
+	/*
+	 * The MBI overrun IRQ fires thousands of times per second once the FIFO
+	 * overrun is live, because a write-one-to-clear cannot retire a bit that
+	 * the MAC re-asserts immediately.  Mask the source after a short streak
+	 * and restore it after the grace window below.
+	 */
+	bool rx_mbi_overrun_storm;
+	unsigned int rx_mbi_overrun_streak;
+	unsigned long rx_mbi_overrun_masked;
 	int mac_irq;
 	int phy_irq;
 	atomic_t phy_events;
@@ -415,6 +426,14 @@ struct airoha_xpon {
 #define AIROHA_XPON_RX_STALL_MS           30000
 #define AIROHA_XPON_RX_STALL_BACKOFF_MS   600000
 #define AIROHA_XPON_RX_STALL_MAX_RESTARTS 3
+/*
+ * Consecutive error IRQs that still read the MBI overrun bits back after the
+ * clear identify a live overrun rather than a latched one.  The error IRQ is
+ * then masked for MBI_OVERRUN_MASK_MS so the ISR storm stops while the RX
+ * stall watchdog above decides on the epoch reset.
+ */
+#define AIROHA_XPON_MBI_OVERRUN_STREAK     4
+#define AIROHA_XPON_MBI_OVERRUN_MASK_MS    2000
 
 static inline u32 airoha_xgpon_read(struct airoha_xpon *xpon, u32 reg)
 {
