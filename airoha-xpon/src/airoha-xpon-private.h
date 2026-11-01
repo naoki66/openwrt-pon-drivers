@@ -327,6 +327,20 @@ struct airoha_xpon {
 	enum airoha_xpon_lifecycle lifecycle;
 	int last_start_error;
 	unsigned long no_sync_since;
+	/*
+	 * The MBI receive path can wedge after a FIFO overrun: the MAC keeps
+	 * granting upstream bursts and stays in O5 while nothing is delivered to
+	 * the host any more.  The IRQ only raises rx_stall_pending; link_work owns
+	 * the watchdog bookkeeping below under state_lock.
+	 */
+	atomic_t rx_stall_pending;
+	bool rx_stall_armed;
+	bool rx_stall_sampled;
+	unsigned long rx_stall_since;
+	unsigned long rx_stall_backoff_until;
+	unsigned int rx_stall_restarts;
+	u64 rx_stall_rx_base;
+	u64 rx_stall_tx_base;
 	int mac_irq;
 	int phy_irq;
 	atomic_t phy_events;
@@ -391,6 +405,16 @@ struct airoha_xpon {
  * Every fifth recovery from attempt 2 also resets SCU; others reset PMA.
  */
 #define AIROHA_XPON_FULL_REINIT_PERIOD 5
+/*
+ * A wedged MBI receive path reports FIFO overruns and then never delivers a
+ * frame again.  Require RX_STALL_MS of host-side silence with upstream traffic
+ * in flight before resetting the MAC epoch, and cap the epoch resets to
+ * MAX_RESTARTS inside BACKOFF_MS so a line that stays broken does not
+ * re-register forever.
+ */
+#define AIROHA_XPON_RX_STALL_MS           30000
+#define AIROHA_XPON_RX_STALL_BACKOFF_MS   600000
+#define AIROHA_XPON_RX_STALL_MAX_RESTARTS 3
 
 static inline u32 airoha_xgpon_read(struct airoha_xpon *xpon, u32 reg)
 {

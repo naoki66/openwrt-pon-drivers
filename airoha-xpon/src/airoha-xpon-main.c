@@ -230,6 +230,11 @@ static int airoha_xpon_controller_start(void *priv)
 	atomic_set(&xpon->mac_restart_pending, 0);
 	atomic_set(&xpon->tx_resync_pending, 0);
 	atomic_set(&xpon->data_path_retry_pending, 0);
+	atomic_set(&xpon->rx_stall_pending, 0);
+	xpon->rx_stall_armed = false;
+	xpon->rx_stall_sampled = false;
+	xpon->rx_stall_restarts = 0;
+	xpon->rx_stall_backoff_until = 0;
 	atomic_set(&xpon->epon.pending_events, 0);
 	atomic_set(&xpon->epon.pending_error_events, 0);
 out_unlock:
@@ -506,6 +511,15 @@ static void airoha_xpon_link_work(struct work_struct *work)
 		 * matter which way the link comes back.
 		 */
 		airoha_xpon_popup_timeout(xpon);
+		/*
+		 * A wedged MBI receive path keeps the line in O5 while the host
+		 * receives nothing, so the epoch reset is the only way back.
+		 */
+		if (airoha_xpon_xgpon_rx_stall(xpon)) {
+			airoha_xpon_xgpon_restart_mac(
+				xpon, "downstream RX stall");
+			goto out_requeue;
+		}
 	}
 
 	if (airoha_xpon_handle_optical_loss_locked(xpon, phy_events, &delay))

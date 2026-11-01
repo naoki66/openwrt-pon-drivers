@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <airoha-pon-frontend.h>
+#include <linux/airoha-eth.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/workqueue.h>
 
 #include "airoha-xpon-private.h"
@@ -454,6 +456,17 @@ irqreturn_t airoha_xpon_xgpon_irq(struct airoha_xpon *xpon)
 			xpon->stats.rx_mbi_header_overrun_irq_count++;
 		if (fifo_error & AIROHA_XGPON_FIFO_ERR_RX_MBI_PAYLOAD_OVERRUN)
 			xpon->stats.rx_mbi_payload_overrun_irq_count++;
+		/*
+		 * An MBI receive overrun can leave the receive path wedged with the
+		 * line still in O5.  Only raise a flag here: link_work samples host
+		 * receive progress under state_lock and resets the MAC epoch when it
+		 * stops moving.
+		 */
+		if (fifo_error & (AIROHA_XGPON_FIFO_ERR_RX_MBI_HEADER_OVERRUN |
+		                  AIROHA_XGPON_FIFO_ERR_RX_MBI_PAYLOAD_OVERRUN)) {
+			atomic_set(&xpon->rx_stall_pending, 1);
+			mod_delayed_work(system_wq, &xpon->link_work, 0);
+		}
 
 		airoha_xgpon_write(xpon, AIROHA_XGPON_FIFO_ERR_STS, U32_MAX);
 		airoha_xgpon_write(xpon, AIROHA_XGPON_TX_ERR_STS, U32_MAX);
@@ -490,7 +503,8 @@ irqreturn_t airoha_xpon_xgpon_irq(struct airoha_xpon *xpon)
 	}
 	if (atomic_read(&xpon->mac_restart_pending) ||
 	    atomic_read(&xpon->data_path_retry_pending) ||
-	    atomic_read(&xpon->sn_exchange_pending))
+	    atomic_read(&xpon->sn_exchange_pending) ||
+	    atomic_read(&xpon->rx_stall_pending))
 		mod_delayed_work(system_wq, &xpon->link_work, 0);
 
 	return IRQ_HANDLED;
@@ -839,10 +853,99 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
 	xpon->lifecycle = AIROHA_XPON_WAIT_OPTICAL_SIGNAL;
 }
 
+/*
+ * A wedge in the MBI receive path is only visible to the host: the MAC keeps
+ * granting upstream bursts and stays in O5, but nothing is delivered to the
+ * network device any more.  The driver had no recovery for that state, so the
+ * line stayed silent until the next reboot.  Watch host receive progress after
+ * an overrun and reset the MAC epoch once the host has been transmitting while
+ * receiving nothing for RX_STALL_MS; re-registration rebuilds the downstream
+ * XGEM/MBI mapping.  An idle line never trips the watchdog because a window
+ * without upstream traffic restarts the measurement.
+ */
+bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
+{
+	struct airoha_pon_datapath_stats stats = {};
+	unsigned long window;
+
+	lockdep_assert_held(&xpon->state_lock);
+
+	if (atomic_xchg(&xpon->rx_stall_pending, 0)) {
+		xpon->rx_stall_armed = true;
+		xpon->rx_stall_sampled = false;
+		xpon->rx_stall_since = jiffies;
+	}
+
+	if (!xpon->rx_stall_armed)
+		return false;
+
+	/* Only a live O5 epoch has a data path whose silence means anything. */
+	if (!xpon->rx_active || !xpon->mac_initialized ||
+	    xpon->onu_state != AIROHA_XGPON_O5) {
+		xpon->rx_stall_armed = false;
+		return false;
+	}
+
+	if (airoha_eth_pon_get_datapath_stats(xpon->pon_netdev, &stats))
+		return false;
+
+	if (!xpon->rx_stall_sampled) {
+		xpon->rx_stall_sampled = true;
+		xpon->rx_stall_rx_base = stats.rx_packets_delivered;
+		xpon->rx_stall_tx_base = stats.tx_packets_submitted;
+		return false;
+	}
+
+	/* Receive progress resumes by itself once the data path recovers. */
+	if (stats.rx_packets_delivered != xpon->rx_stall_rx_base) {
+		xpon->rx_stall_armed = false;
+		return false;
+	}
+
+	/*
+	 * Silence alone is not a stall: an idle line receives nothing.  Only hold
+	 * the window open while the host keeps submitting upstream traffic, which
+	 * is what a downstream reply would answer.
+	 */
+	if (stats.tx_packets_submitted == xpon->rx_stall_tx_base) {
+		xpon->rx_stall_since = jiffies;
+		return false;
+	}
+
+	window = msecs_to_jiffies(AIROHA_XPON_RX_STALL_MS);
+	if (!time_after(jiffies, xpon->rx_stall_since + window))
+		return false;
+
+	xpon->rx_stall_armed = false;
+	if (time_before(jiffies, xpon->rx_stall_backoff_until))
+		return false;
+
+	xpon->rx_stall_restarts++;
+	dev_warn(xpon->dev,
+	         "%u ms without downstream progress after %u MBI overruns; resetting the MAC epoch (%u/%u)\n",
+	         AIROHA_XPON_RX_STALL_MS,
+	         xpon->stats.rx_mbi_header_overrun_irq_count +
+	                 xpon->stats.rx_mbi_payload_overrun_irq_count,
+	         xpon->rx_stall_restarts,
+	         AIROHA_XPON_RX_STALL_MAX_RESTARTS);
+
+	if (xpon->rx_stall_restarts >= AIROHA_XPON_RX_STALL_MAX_RESTARTS) {
+		xpon->rx_stall_restarts = 0;
+		xpon->rx_stall_backoff_until =
+			jiffies + msecs_to_jiffies(AIROHA_XPON_RX_STALL_BACKOFF_MS);
+	}
+
+	return true;
+}
+
 void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 {
 	airoha_xpon_xgpon_counters_update(xpon);
 	atomic_set(&xpon->tx_resync_pending, 0);
+	/* A new epoch resets the watchdog; the data path starts over too. */
+	atomic_set(&xpon->rx_stall_pending, 0);
+	xpon->rx_stall_armed = false;
+	xpon->rx_stall_sampled = false;
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_ENABLE, 0);
 	xpon->xgpon_irq_enabled = false;
 	synchronize_irq(xpon->mac_irq);

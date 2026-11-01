@@ -23,5 +23,6 @@ void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon,
                                    const char *reason);
 void airoha_xpon_xgpon_advance(struct airoha_xpon *xpon, u32 phy_events,
                                unsigned long *delay);
+bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon);
 
 #endif
