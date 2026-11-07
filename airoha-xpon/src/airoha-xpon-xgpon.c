@@ -896,10 +896,10 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
  * granting upstream bursts and stays in O5, but nothing is delivered to the
  * network device any more.  The driver had no recovery for that state, so the
  * line stayed silent until the next reboot.  Watch host receive progress after
- * an overrun and reset the MAC epoch once the host has been transmitting while
- * receiving nothing for RX_STALL_MS; re-registration rebuilds the downstream
- * XGEM/MBI mapping.  An idle line never trips the watchdog because a window
- * without upstream traffic restarts the measurement.
+ * an overrun and reset the MAC epoch after RX_STALL_MS without receive progress;
+ * re-registration rebuilds the downstream XGEM/MBI mapping.  The overrun is the
+ * evidence of a fault even if upstream traffic also stops.  An idle line without
+ * an overrun never arms the watchdog.
  */
 bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 {
@@ -925,10 +925,16 @@ bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 	}
 
 	if (atomic_xchg(&xpon->rx_stall_pending, 0)) {
-		xpon->rx_stall_armed = true;
-		xpon->rx_stall_sampled = false;
+		/*
+		 * A live FIFO overrun can interrupt continuously.  Consume every
+		 * notification, but keep the first sample and deadline while armed;
+		 * restarting them here lets an IRQ storm postpone recovery forever.
+		 */
+		if (!xpon->rx_stall_armed) {
+			xpon->rx_stall_armed = true;
+			xpon->rx_stall_sampled = false;
+		}
 		xpon->rx_stall_overrun = true;
-		xpon->rx_stall_since = jiffies;
 	}
 
 	if (!xpon->rx_stall_armed)
@@ -949,6 +955,8 @@ bool airoha_xpon_xgpon_rx_stall(struct airoha_xpon *xpon)
 		xpon->rx_stall_sampled = true;
 		xpon->rx_stall_rx_base = stats.rx_packets_delivered;
 		xpon->rx_stall_tx_base = stats.tx_packets_submitted;
+		/* Start the window only once a valid host sample is available. */
+		xpon->rx_stall_since = jiffies;
 		return false;
 	}
 

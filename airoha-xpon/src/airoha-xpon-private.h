@@ -420,8 +420,8 @@ struct airoha_xpon {
 #define AIROHA_XPON_FULL_REINIT_PERIOD 5
 /*
  * A wedged MBI receive path reports FIFO overruns and then never delivers a
- * frame again.  Require RX_STALL_MS of host-side silence with upstream traffic
- * in flight before resetting the MAC epoch, and cap the epoch resets to
+ * frame again.  Require RX_STALL_MS of host-side silence after an overrun
+ * before resetting the MAC epoch, and cap the epoch resets to
  * MAX_RESTARTS inside BACKOFF_MS so a line that stays broken does not
  * re-register forever.
  */
