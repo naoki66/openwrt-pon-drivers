@@ -854,6 +854,17 @@ static bool en7572_tx_ready(struct en7572 *en)
 	return !!(sys & EN7572_SYS_TX_READY);
 }
 
+static bool en7572_mode_is_epon(enum airoha_pon_frontend_mode mode)
+{
+	switch (mode) {
+	case AIROHA_PON_FRONTEND_MODE_EPON_10G_1G:
+	case AIROHA_PON_FRONTEND_MODE_EPON_10G_10G:
+		return true;
+	default:
+		return false;
+	}
+}
+
 #define EN7572_READY_POLL_MS        20
 #define EN7572_READY_POLL_WINDOW_MS 8000
 #define EN7572_READY_POLL_IDLE_MS   1000
@@ -861,6 +872,10 @@ static bool en7572_tx_ready(struct en7572 *en)
 static bool en7572_tx_ready_cached(struct airoha_pon_frontend *frontend)
 {
 	struct en7572 *en = airoha_pon_frontend_priv(frontend);
+
+	/* Only the EPON ladder reads the flag; other modes have no poller. */
+	if (!en7572_mode_is_epon(READ_ONCE(en->prepared_mode)))
+		return true;
 
 	return READ_ONCE(en->tx_ready_state);
 }
@@ -880,6 +895,9 @@ static void en7572_ready_work(struct work_struct *work)
 	u32 sys = 0;
 
 	if (!READ_ONCE(en->tx_gate_enabled))
+		return;
+
+	if (!en7572_mode_is_epon(READ_ONCE(en->prepared_mode)))
 		return;
 
 	if (en7572_read_u32(en->runtime, EN7572_SYSTEM_STATUS_REG, &sys)) {
@@ -930,6 +948,10 @@ static void en7572_sample_work(struct work_struct *work)
 	struct en7572 *en = container_of(to_delayed_work(work), struct en7572,
 	                                 sample_work);
 	unsigned int shot = en->sample_shot;
+
+	/* Only the EPON recovery ladder consumes these captures. */
+	if (!en7572_mode_is_epon(READ_ONCE(en->prepared_mode)))
+		return;
 
 	if (shot >= ARRAY_SIZE(en7572_sample_ms))
 		return;
@@ -1138,7 +1160,8 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 		WRITE_ONCE(en->tx_ready_state, false);
 		cancel_delayed_work(&en->ready_work);
 		mutex_unlock(&en->lock);
-		en7572_log_state(en, "prepared");
+		if (en7572_mode_is_epon(en->prepared_mode))
+			en7572_log_state(en, "prepared");
 		return 0;
 	}
 
@@ -1232,7 +1255,7 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 out_unlock:
 	mutex_unlock(&en->lock);
 
-	if (!ret)
+	if (!ret && en7572_mode_is_epon(en->prepared_mode))
 		en7572_log_state(en, "prepared");
 
 	return ret;
@@ -1343,7 +1366,8 @@ static int en7572_set_tx_enable(struct airoha_pon_frontend *frontend,
 	 * it. Once TX_DISABLE is asserted every register reads like a cleanly
 	 * stopped module, which is why a wedged line stayed invisible.
 	 */
-	if (!enable && en->tx_gate_enabled)
+	if (!enable && en->tx_gate_enabled &&
+	    en7572_mode_is_epon(READ_ONCE(en->prepared_mode)))
 		en7572_log_state(en, "gate-off");
 
 	mutex_lock(&en->lock);
@@ -1356,15 +1380,23 @@ static int en7572_set_tx_enable(struct airoha_pon_frontend *frontend,
 			if (en->tx_disable)
 				gpiod_set_value_cansleep(en->tx_disable, 0);
 			en->tx_gate_enabled = true;
-			/* A fresh gate starts dark until the analog path reports in. */
-			en->gate_opened = jiffies;
-			WRITE_ONCE(en->tx_ready_state, false);
-			mod_delayed_work(system_wq, &en->ready_work, 0);
-			/* Sample the burst path while it is supposed to be alive. */
-			en->sample_shot = 0;
-			mod_delayed_work(
-				system_wq, &en->sample_work,
-				msecs_to_jiffies(en7572_sample_ms[0]));
+			/*
+			 * The TX-ready poller and the burst captures
+			 * exist for the EPON recovery ladder. GPON and
+			 * XG/XGS-PON never read the flag, so keep them
+			 * free of the I2C traffic and log noise.
+			 */
+			if (en7572_mode_is_epon(en->prepared_mode)) {
+				/* A fresh gate starts dark. */
+				en->gate_opened = jiffies;
+				WRITE_ONCE(en->tx_ready_state, false);
+				mod_delayed_work(system_wq, &en->ready_work, 0);
+				/* Sample the burst path while it is alive. */
+				en->sample_shot = 0;
+				mod_delayed_work(
+					system_wq, &en->sample_work,
+					msecs_to_jiffies(en7572_sample_ms[0]));
+			}
 		}
 	} else {
 		/* Assert board TX_DISABLE before closing the internal BEN gate. */
