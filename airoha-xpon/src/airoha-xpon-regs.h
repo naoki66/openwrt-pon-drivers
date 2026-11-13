@@ -327,8 +327,21 @@
 #define AIROHA_XGPON_SW0_ENCLEN     0x00410
 #define AIROHA_XGPON_SW0_ENCINFO    0x00414
 
-/* INT_STATUS completion bit for CMAC0 (W1C). */
+/* ──── CMAC1 hardware engine (EcoNet EN8811H) ────
+ * Vendor offset 0x5420..0x5434 → our window 0x0420..0x0434
+ * Same register layout as CMAC0.
+ */
+#define AIROHA_XGPON_SW1_ENCSTART   0x00420
+#define AIROHA_XGPON_SW1_MADDR      0x00424
+#define AIROHA_XGPON_SW1_RADDR      0x00428
+#define AIROHA_XGPON_SW1_KADDR      0x0042C
+#define AIROHA_XGPON_SW1_ENCLEN     0x00430
+#define AIROHA_XGPON_SW1_ENCINFO    0x00434
+
+/* INT_STATUS completion bits (W1C). */
 #define AIROHA_XGPON_INT_SW0_MIC_DONE  BIT(21)
+#define AIROHA_XGPON_INT_SW1_MIC_DONE  BIT(22)
+#define AIROHA_XGPON_INT_KEY_CAL_DONE  BIT(20)
 
 /* SW0_ENCINFO bit fields */
 #define AIROHA_XGPON_SW0_ENCKIDX_SHIFT  16

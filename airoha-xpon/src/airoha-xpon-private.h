@@ -576,6 +576,9 @@ int airoha_xpon_get_active_kek(struct airoha_xpon *xpon, u8 kek[16]);
 u8 airoha_xpon_get_active_kek_slot(struct airoha_xpon *xpon);
 int airoha_xpon_cmac0_hw(struct airoha_xpon *xpon, u8 *result,
 			 const u8 *msg, size_t msg_len, u8 kek_slot);
+int airoha_xpon_cmac1_hw(struct airoha_xpon *xpon, u8 *result,
+			 const u8 *msg, size_t msg_len,
+			 u8 result_len, u8 key_idx, u8 pad_dir);
 int airoha_xpon_program_data_key(struct airoha_xpon *xpon, u8 index,
                                  const u8 key[16]);
 int airoha_xpon_set_data_key_rx_valid(struct airoha_xpon *xpon, u8 index);

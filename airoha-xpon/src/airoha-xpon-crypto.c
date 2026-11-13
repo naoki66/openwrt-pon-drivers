@@ -376,96 +376,149 @@ u8 airoha_xpon_get_active_kek_slot(struct airoha_xpon *xpon)
 }
 
 /**
- * airoha_xpon_cmac0_hw - hardware AES-CMAC via the CMAC0 engine
+ * cmac_hw_regs - per-engine register map for CMAC0 / CMAC1
  *
- * @xpon:        driver context (provides xgpon_base)
- * @result:      16-byte CMAC digest (OUT, CPU virtual address)
- * @msg:         input message (IN, CPU virtual address)
- * @msg_len:     length of @msg in bytes
- * @kek_slot:    which KEK bank to use (0 or 1)
- *
- * Uses EN8811H's CMAC0 block (xgpon_base+0x5400). The engine expects
- * coherent-DMA physical addresses for the input message and output
- * digest. On completion the hardware writes 16 bytes and sets
- * result[15]=1 as a software-visible done flag.
- *
- * Returns 0 on success, negative errno on any failure. Callers are
- * expected to fall back to airoha_xpon_aes_cmac_32() on error so a
- * broken engine never breaks the Key_Control state machine.
+ * CMAC0 lives at SW0 (xgpon_base+0x0400..0x0414, vendor 0x5400-0x5000)
+ * CMAC1 lives at SW1 (xgpon_base+0x0420..0x0434, vendor 0x5420-0x5000)
+ * The register layout is identical; only the base offset and INT bit differ.
  */
-int airoha_xpon_cmac0_hw(struct airoha_xpon *xpon, u8 *result,
-			 const u8 *msg, size_t msg_len, u8 kek_slot)
+struct cmac_hw_regs {
+	u32 encstart, maddr, raddr, kaddr, enclen, encinfo;
+	u32 int_mic_done;
+};
+
+static const struct cmac_hw_regs cmac_hw_regmap[2] = {
+	[0] = {
+		.encstart   = AIROHA_XGPON_SW0_ENCSTART,
+		.maddr      = AIROHA_XGPON_SW0_MADDR,
+		.raddr      = AIROHA_XGPON_SW0_RADDR,
+		.kaddr      = AIROHA_XGPON_SW0_KADDR,
+		.enclen     = AIROHA_XGPON_SW0_ENCLEN,
+		.encinfo    = AIROHA_XGPON_SW0_ENCINFO,
+		.int_mic_done = AIROHA_XGPON_INT_SW0_MIC_DONE,
+	},
+	[1] = {
+		.encstart   = AIROHA_XGPON_SW1_ENCSTART,
+		.maddr      = AIROHA_XGPON_SW1_MADDR,
+		.raddr      = AIROHA_XGPON_SW1_RADDR,
+		.kaddr      = AIROHA_XGPON_SW1_KADDR,
+		.enclen     = AIROHA_XGPON_SW1_ENCLEN,
+		.encinfo    = AIROHA_XGPON_SW1_ENCINFO,
+		.int_mic_done = AIROHA_XGPON_INT_SW1_MIC_DONE,
+	},
+};
+
+/**
+ * airoha_xpon_cmac_hw - hardware AES-CMAC via CMAC0 or CMAC1 engine
+ *
+ * @engine:       0 = CMAC0, 1 = CMAC1
+ * @xpon:         driver context
+ * @result:       16-byte digest (OUT)
+ * @msg:          input message (IN)
+ * @msg_len:      message length in bytes
+ * @result_len:   expected digest length (vendor convention uses 16 or 5)
+ * @key_idx:      CMAC key-index enum (KEK/PIK/OMCI slot, or NORMAL_ENCRYPT=7)
+ * @pad_dir:      CMAC pad direction (NORMAL/UPSTREAM/DOWNSTREAM)
+ * @key_phys:     physical address of key buffer for NORMAL_ENCRYPT mode,
+ *                0 if key is pre-programmed in a CMAC bank
+ *
+ * Uses coherent-DMA physical addresses for both @msg and @result.
+ * On completion, hardware writes @result_len bytes and sets
+ * result[result_len-1] == 1 as its done flag.
+ */
+static int airoha_xpon_cmac_hw(int engine, struct airoha_xpon *xpon,
+			       u8 *result, const u8 *msg, size_t msg_len,
+			       size_t result_len, u8 key_idx, u8 pad_dir,
+			       dma_addr_t key_phys)
 {
 	dma_addr_t msg_phys = 0, res_phys = 0;
 	u8 *msg_dma = NULL, *res_dma = NULL;
+	const struct cmac_hw_regs *r;
 	u32 v;
 	int ret, i;
-	u32 cmac_key_idx;
 
-	if (kek_slot > 1 || msg_len == 0 || !result || !msg)
+	if (engine > 1 || msg_len == 0 || !result || !msg ||
+	    result_len == 0 || result_len > 16 || key_idx > 7 || pad_dir > 2)
 		return -EINVAL;
 
-	/* Map KEK slot → CMAC key-index enum. */
-	cmac_key_idx = kek_slot == 0 ?
-		       AIROHA_XGPON_CMAC_KEK_IDX0 :
-		       AIROHA_XGPON_CMAC_KEK_IDX1;
+	r = &cmac_hw_regmap[engine];
 
-	msg_dma = dma_alloc_coherent(xpon->dev, msg_len, &msg_phys,
-				     GFP_ATOMIC);
-	res_dma = dma_alloc_coherent(xpon->dev, 16, &res_phys, GFP_ATOMIC);
+	msg_dma = dma_alloc_coherent(xpon->dev, msg_len, &msg_phys, GFP_ATOMIC);
+	res_dma = dma_alloc_coherent(xpon->dev, result_len, &res_phys, GFP_ATOMIC);
 	if (!msg_dma || !res_dma) {
 		ret = -ENOMEM;
 		goto out_free;
 	}
 
 	memcpy(msg_dma, msg, msg_len);
-	memset(res_dma, 0, 16);
+	memset(res_dma, 0, result_len);
 
-	/* Program CMAC0 with KEK index and normal pad direction. */
-	v = airoha_xgpon_read(xpon, AIROHA_XGPON_SW0_ENCINFO);
+	/* Program CMAC engine. */
+	v = airoha_xgpon_read(xpon, r->encinfo);
 	v &= ~(AIROHA_XGPON_SW0_ENCKIDX_MASK | AIROHA_XGPON_SW0_ENCDIC_MASK);
-	v |= cmac_key_idx << AIROHA_XGPON_SW0_ENCKIDX_SHIFT;
-	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_ENCINFO, v);
+	v |= ((u32)key_idx << AIROHA_XGPON_SW0_ENCKIDX_SHIFT) |
+	     ((u32)pad_dir & AIROHA_XGPON_SW0_ENCDIC_MASK);
+	airoha_xgpon_write(xpon, r->encinfo, v);
 
-	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_ENCLEN,
-			   ((u32)16 << AIROHA_XGPON_SW0_RDTLEN_SHIFT) |
+	airoha_xgpon_write(xpon, r->enclen,
+			   ((u32)result_len << AIROHA_XGPON_SW0_RDTLEN_SHIFT) |
 			   ((u32)msg_len & AIROHA_XGPON_SW0_MDTLEN_MASK));
-	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_MADDR, msg_phys);
-	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_RADDR, res_phys);
+	airoha_xgpon_write(xpon, r->maddr, msg_phys);
+	airoha_xgpon_write(xpon, r->raddr, res_phys);
+	if (key_phys)
+		airoha_xgpon_write(xpon, r->kaddr, key_phys);
 
 	/* Clear any stale completion, then trigger. */
-	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
-			   AIROHA_XGPON_INT_SW0_MIC_DONE);
-	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_ENCSTART, BIT(0));
+	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS, r->int_mic_done);
+	airoha_xgpon_write(xpon, r->encstart, BIT(0));
 
 	ret = readl_poll_timeout_atomic(
 		xpon->xgpon_base + AIROHA_XGPON_INT_STATUS, v,
-		v & AIROHA_XGPON_INT_SW0_MIC_DONE, 1, 3000);
+		v & r->int_mic_done, 1, 3000);
 	if (ret) {
-		dev_warn(xpon->dev, "CMAC0: INT_SW0_MIC_DONE timeout\n");
+		dev_warn(xpon->dev, "CMAC%d: INT done timeout\n", engine);
 		goto out_free;
 	}
-	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
-			   AIROHA_XGPON_INT_SW0_MIC_DONE);
+	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS, r->int_mic_done);
 
-	/* Wait for DMA writeback: result[15] == 1 is the vendor's ready flag. */
+	/* Wait for DMA writeback. */
 	for (i = 0; i < 3000; i++) {
-		if (res_dma[15] == 1) {
-			memcpy(result, res_dma, 16);
+		if (res_dma[result_len - 1] == 1) {
+			memcpy(result, res_dma, result_len);
 			ret = 0;
 			goto out_free;
 		}
 		udelay(1);
 	}
 	ret = -ETIMEDOUT;
-	dev_warn(xpon->dev, "CMAC0: result DMA writeback timeout\n");
+	dev_warn(xpon->dev, "CMAC%d: result DMA writeback timeout\n", engine);
 
 out_free:
 	if (msg_dma)
 		dma_free_coherent(xpon->dev, msg_len, msg_dma, msg_phys);
 	if (res_dma)
-		dma_free_coherent(xpon->dev, 16, res_dma, res_phys);
+		dma_free_coherent(xpon->dev, result_len, res_dma, res_phys);
 	return ret;
+}
+
+/** CMAC0 wrapper: pre-programmed KEK bank for Key_Control confirm path. */
+int airoha_xpon_cmac0_hw(struct airoha_xpon *xpon, u8 *result,
+			 const u8 *msg, size_t msg_len, u8 kek_slot)
+{
+	u8 key_idx = kek_slot ?
+		     AIROHA_XGPON_CMAC_KEK_IDX1 :
+		     AIROHA_XGPON_CMAC_KEK_IDX0;
+	return airoha_xpon_cmac_hw(0, xpon, result, msg, msg_len, 16,
+				   key_idx, AIROHA_XGPON_CMAC_NORMAL, 0);
+}
+
+/** CMAC1 wrapper: generic.  Caller picks engine, key, direction. */
+int airoha_xpon_cmac1_hw(struct airoha_xpon *xpon, u8 *result,
+			 const u8 *msg, size_t msg_len,
+			 u8 result_len, u8 key_idx, u8 pad_dir)
+{
+	return airoha_xpon_cmac_hw(1, xpon, result, msg, msg_len,
+				   result_len, key_idx, pad_dir, 0);
 }
 
 int airoha_xpon_activate_data_key(struct airoha_xpon *xpon, u8 index)
