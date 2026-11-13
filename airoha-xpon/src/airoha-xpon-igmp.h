@@ -80,10 +80,8 @@ struct airoha_xpon_igmp_fwd {
 	u8	src_addr[16];	/* source address (SSM / IGMPv3) */
 	u8	client_addr[16];/* client address (leave timer) */
 
-	struct timer_list	age_timer;
-	struct timer_list	leave_timer;
-	int			leave_count;
-	unsigned long		join_time;
+	unsigned long		expires;
+	bool			leaving;
 	bool			static_entry;
 };
 
