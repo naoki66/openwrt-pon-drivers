@@ -315,4 +315,46 @@
 #define AIROHA_XGPON_GEM_ID_MASK    GENMASK(15, 0)
 #define AIROHA_XGPON_GEM_CMD_DONE   BIT(31)
 
+/* ──── CMAC0 hardware engine (EcoNet EN8811H) ────
+ * Vendor xgpon_mac_reg_BASE offset: 0x5400..0x5414
+ * Our window starts at vendor offset 0x5000, so subtract 0x5000:
+ *   0x5400 → 0x0400, 0x5404 → 0x0404, ..., 0x5414 → 0x0414
+ */
+#define AIROHA_XGPON_SW0_ENCSTART   0x00400
+#define AIROHA_XGPON_SW0_MADDR      0x00404
+#define AIROHA_XGPON_SW0_RADDR      0x00408
+#define AIROHA_XGPON_SW0_KADDR      0x0040C
+#define AIROHA_XGPON_SW0_ENCLEN     0x00410
+#define AIROHA_XGPON_SW0_ENCINFO    0x00414
+
+/* INT_STATUS completion bit for CMAC0 (W1C). */
+#define AIROHA_XGPON_INT_SW0_MIC_DONE  BIT(21)
+
+/* SW0_ENCINFO bit fields */
+#define AIROHA_XGPON_SW0_ENCKIDX_SHIFT  16
+#define AIROHA_XGPON_SW0_ENCKIDX_MASK   GENMASK(18, 16)
+#define AIROHA_XGPON_SW0_ENCDIC_MASK    GENMASK(1, 0)
+
+/* SW0_ENCLEN layout: result_len[31:16] | msg_len[15:0] */
+#define AIROHA_XGPON_SW0_RDTLEN_SHIFT  16
+#define AIROHA_XGPON_SW0_MDTLEN_MASK   GENMASK(15, 0)
+
+/* CMAC0 key-index enum (EcoNet GPON_CMAC_KEY_INDEX_t). */
+enum airoha_xpon_cmac_key_idx {
+	AIROHA_XGPON_CMAC_PIK_IDX0 = 0,
+	AIROHA_XGPON_CMAC_PIK_IDX1,
+	AIROHA_XGPON_CMAC_OMCI_IDX0,
+	AIROHA_XGPON_CMAC_OMCI_IDX1,
+	AIROHA_XGPON_CMAC_KEK_IDX0,	/* ← confirm path uses this */
+	AIROHA_XGPON_CMAC_KEK_IDX1,
+	AIROHA_XGPON_CMAC_NORMAL_ENCRYPT = 7,
+};
+
+/* CMAC0 pad direction enum (EcoNet GPON_CMAC_PAD_DIR_t). */
+enum airoha_xpon_cmac_pad_dir {
+	AIROHA_XGPON_CMAC_NORMAL = 0,
+	AIROHA_XGPON_CMAC_DOWNSTREAM,
+	AIROHA_XGPON_CMAC_UPSTREAM,
+};
+
 #endif

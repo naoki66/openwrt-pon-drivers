@@ -886,8 +886,27 @@ static int airoha_xpon_handle_key_control(struct airoha_xpon *xpon,
 		memcpy(cmac_input, xpon->crypto.data_keys[data_key_index - 1],
 		       16);
 		memcpy(cmac_input + 16, key_name, sizeof(key_name));
-		ret = airoha_xpon_aes_cmac_32(xpon, kek, cmac_input,
-		                              xpon->crypto.key_confirm_digest);
+
+		/* Try hardware CMAC0 first (EcoNet EN8811H AES-CMAC engine).
+		 * Falls back to software CMAC if the hardware fails — the vendor
+		 * driver uses CMAC0 unconditionally but a broken engine must
+		 * never abort Key_Control confirm.
+		 */
+		ret = airoha_xpon_cmac0_hw(xpon,
+					   xpon->crypto.key_confirm_digest,
+					   cmac_input, sizeof(cmac_input),
+					   airoha_xpon_get_active_kek_slot(xpon));
+		if (ret) {
+			dev_warn(xpon->dev,
+				 "CMAC0 hw failed (%d), fallback to sw CMAC\n", ret);
+			ret = airoha_xpon_aes_cmac_32(xpon, kek, cmac_input,
+						      xpon->crypto.key_confirm_digest);
+		} else {
+			dev_info_ratelimited(xpon->dev,
+					     "CMAC0 hw digest[15]=0x%02x kek_slot=%u\n",
+					     xpon->crypto.key_confirm_digest[15],
+					     airoha_xpon_get_active_kek_slot(xpon));
+		}
 		memzero_explicit(kek, sizeof(kek));
 		memzero_explicit(cmac_input, sizeof(cmac_input));
 		if (ret)

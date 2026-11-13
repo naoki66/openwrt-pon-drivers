@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <crypto/skcipher.h>
 #include <linux/device.h>
+#include <linux/dma-mapping.h>
 #include <linux/iopoll.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
@@ -357,6 +358,114 @@ int airoha_xpon_set_data_key_rx_valid(struct airoha_xpon *xpon, u8 index)
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_DS_AES_KEY_VLD, valid,
 	                         valid);
 	return 0;
+}
+
+/**
+ * airoha_xpon_get_active_kek_slot - return the active KEK group index (0 or 1)
+ *
+ * The vendor (EcoNet) uses this to select between GPON_CMAC_KEK_IDX0 and
+ * GPON_CMAC_KEK_IDX1 when programming the CMAC0 hardware engine for the
+ * Key_Control confirm path. It mirrors airoha_xpon_get_active_kek() but
+ * returns only the slot number so callers can route hardware CMAC requests.
+ */
+u8 airoha_xpon_get_active_kek_slot(struct airoha_xpon *xpon)
+{
+	u32 key_index = airoha_xgpon_read(xpon, AIROHA_XGPON_CUR_KIDX);
+
+	return (key_index & AIROHA_XGPON_CUR_PIK_INDEX) ? 1 : 0;
+}
+
+/**
+ * airoha_xpon_cmac0_hw - hardware AES-CMAC via the CMAC0 engine
+ *
+ * @xpon:        driver context (provides xgpon_base)
+ * @result:      16-byte CMAC digest (OUT, CPU virtual address)
+ * @msg:         input message (IN, CPU virtual address)
+ * @msg_len:     length of @msg in bytes
+ * @kek_slot:    which KEK bank to use (0 or 1)
+ *
+ * Uses EN8811H's CMAC0 block (xgpon_base+0x5400). The engine expects
+ * coherent-DMA physical addresses for the input message and output
+ * digest. On completion the hardware writes 16 bytes and sets
+ * result[15]=1 as a software-visible done flag.
+ *
+ * Returns 0 on success, negative errno on any failure. Callers are
+ * expected to fall back to airoha_xpon_aes_cmac_32() on error so a
+ * broken engine never breaks the Key_Control state machine.
+ */
+int airoha_xpon_cmac0_hw(struct airoha_xpon *xpon, u8 *result,
+			 const u8 *msg, size_t msg_len, u8 kek_slot)
+{
+	dma_addr_t msg_phys = 0, res_phys = 0;
+	u8 *msg_dma = NULL, *res_dma = NULL;
+	u32 v;
+	int ret, i;
+	u32 cmac_key_idx;
+
+	if (kek_slot > 1 || msg_len == 0 || !result || !msg)
+		return -EINVAL;
+
+	/* Map KEK slot → CMAC key-index enum. */
+	cmac_key_idx = kek_slot == 0 ?
+		       AIROHA_XGPON_CMAC_KEK_IDX0 :
+		       AIROHA_XGPON_CMAC_KEK_IDX1;
+
+	msg_dma = dma_alloc_coherent(xpon->dev, msg_len, &msg_phys,
+				     GFP_ATOMIC);
+	res_dma = dma_alloc_coherent(xpon->dev, 16, &res_phys, GFP_ATOMIC);
+	if (!msg_dma || !res_dma) {
+		ret = -ENOMEM;
+		goto out_free;
+	}
+
+	memcpy(msg_dma, msg, msg_len);
+	memset(res_dma, 0, 16);
+
+	/* Program CMAC0 with KEK index and normal pad direction. */
+	v = airoha_xgpon_read(xpon, AIROHA_XGPON_SW0_ENCINFO);
+	v &= ~(AIROHA_XGPON_SW0_ENCKIDX_MASK | AIROHA_XGPON_SW0_ENCDIC_MASK);
+	v |= cmac_key_idx << AIROHA_XGPON_SW0_ENCKIDX_SHIFT;
+	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_ENCINFO, v);
+
+	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_ENCLEN,
+			   ((u32)16 << AIROHA_XGPON_SW0_RDTLEN_SHIFT) |
+			   ((u32)msg_len & AIROHA_XGPON_SW0_MDTLEN_MASK));
+	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_MADDR, msg_phys);
+	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_RADDR, res_phys);
+
+	/* Clear any stale completion, then trigger. */
+	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
+			   AIROHA_XGPON_INT_SW0_MIC_DONE);
+	airoha_xgpon_write(xpon, AIROHA_XGPON_SW0_ENCSTART, BIT(0));
+
+	ret = readl_poll_timeout_atomic(
+		xpon->xgpon_base + AIROHA_XGPON_INT_STATUS, v,
+		v & AIROHA_XGPON_INT_SW0_MIC_DONE, 1, 3000);
+	if (ret) {
+		dev_warn(xpon->dev, "CMAC0: INT_SW0_MIC_DONE timeout\n");
+		goto out_free;
+	}
+	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
+			   AIROHA_XGPON_INT_SW0_MIC_DONE);
+
+	/* Wait for DMA writeback: result[15] == 1 is the vendor's ready flag. */
+	for (i = 0; i < 3000; i++) {
+		if (res_dma[15] == 1) {
+			memcpy(result, res_dma, 16);
+			ret = 0;
+			goto out_free;
+		}
+		udelay(1);
+	}
+	ret = -ETIMEDOUT;
+	dev_warn(xpon->dev, "CMAC0: result DMA writeback timeout\n");
+
+out_free:
+	if (msg_dma)
+		dma_free_coherent(xpon->dev, msg_len, msg_dma, msg_phys);
+	if (res_dma)
+		dma_free_coherent(xpon->dev, 16, res_dma, res_phys);
+	return ret;
 }
 
 int airoha_xpon_activate_data_key(struct airoha_xpon *xpon, u8 index)
