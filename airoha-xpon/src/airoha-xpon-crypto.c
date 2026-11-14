@@ -529,22 +529,14 @@ int airoha_xpon_activate_data_key(struct airoha_xpon *xpon, u8 index)
 	if (index != 1 && index != 2)
 		return -EINVAL;
 
-	/* Vendor (EcoNet) reference: US AES defaults to UPAES_MODE_NONE, so
-	 * the AES key-switch completion bit INT_STATUS[7] may never fire
-	 * when upstream encryption is disabled. The vendor driver still polls
-	 * for ~3ms but ignores the result — both success and timeout fall
-	 * through. We match that behaviour here so a timeout does not abort
-	 * the key-confirm state machine.
+	/* Switch the upstream slot with US valid cleared. Only confirm the
+	 * key after the hardware reports the switch.
 	 */
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
-			   AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
-
-	/* Switch only the slot index, leaving VALID untouched. If upstream AES
-	 * is later enabled, the caller sets VALID separately; at UPAES_MODE_NONE
-	 * the vendor driver forces VALID=DISABLE anyway.
-	 */
+	                   AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
 	value = airoha_xgpon_read(xpon, AIROHA_XGPON_US_AES_KEY_CTRL);
-	value &= ~AIROHA_XGPON_US_AES_KEY_INDEX;
+	value &= ~(AIROHA_XGPON_US_AES_KEY_VALID |
+	           AIROHA_XGPON_US_AES_KEY_INDEX);
 	if (index == 2)
 		value |= AIROHA_XGPON_US_AES_KEY_INDEX;
 	airoha_xgpon_write(xpon, AIROHA_XGPON_US_AES_KEY_CTRL, value);
@@ -553,12 +545,10 @@ int airoha_xpon_activate_data_key(struct airoha_xpon *xpon, u8 index)
 		xpon->xgpon_base + AIROHA_XGPON_INT_STATUS, status,
 		status & AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE, 1, 3000);
 	if (ret)
-		dev_warn(xpon->dev,
-			 "AES key-switch completion timed out (mode=UPAES_NONE?); continuing confirm\n");
-	else
-		airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
-				   AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
+		return ret;
 
+	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
+	                   AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
 	return 0;
 }
 
