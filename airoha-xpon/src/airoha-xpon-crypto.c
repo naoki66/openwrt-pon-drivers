@@ -523,23 +523,29 @@ int airoha_xpon_cmac1_hw(struct airoha_xpon *xpon, u8 *result,
 
 int airoha_xpon_activate_data_key(struct airoha_xpon *xpon, u8 index)
 {
+	bool upstream_enabled;
 	u32 status, value;
 	int ret;
 
 	if (index != 1 && index != 2)
 		return -EINVAL;
 
-	/* Switch the upstream slot with US valid cleared. Only confirm the
-	 * key after the hardware reports the switch.
-	 */
-	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
-	                   AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
 	value = airoha_xgpon_read(xpon, AIROHA_XGPON_US_AES_KEY_CTRL);
-	value &= ~(AIROHA_XGPON_US_AES_KEY_VALID |
-	           AIROHA_XGPON_US_AES_KEY_INDEX);
+	upstream_enabled = value & AIROHA_XGPON_US_AES_KEY_VALID;
+	if (upstream_enabled)
+		airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
+		                   AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
+
+	value &= ~AIROHA_XGPON_US_AES_KEY_INDEX;
 	if (index == 2)
 		value |= AIROHA_XGPON_US_AES_KEY_INDEX;
 	airoha_xgpon_write(xpon, AIROHA_XGPON_US_AES_KEY_CTRL, value);
+
+	/* An inactive upstream cipher need not signal a switch. The downstream
+	 * key is already valid, so its PLOAM confirmation can proceed.
+	 */
+	if (!upstream_enabled)
+		return 0;
 
 	ret = readl_poll_timeout_atomic(
 		xpon->xgpon_base + AIROHA_XGPON_INT_STATUS, status,
