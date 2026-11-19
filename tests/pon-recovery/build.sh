@@ -36,6 +36,11 @@ extract "$EN" 'static u8 en7572_bob_u8(' en_bob8.c
 extract "$EN" 'static u16 en7572_bob_u16(' en_bob16.c
 extract "$EN" 'static int en7572_bob_base(' en_base.c
 extract "$EN" 'static const char *en7572_mode_name(' en_mode.c
+# naoki66 (openwrt-pon-drivers-enhanced): prepare() runs the mode from the
+# board's calibrated BOB page and gates the diagnostics on EPON, so the
+# harness needs these helpers too.
+extract "$EN" 'static bool en7572_mode_is_epon(' en_isepon.c
+extract "$EN" 'static int en7572_calibrated_base(' en_calbase.c
 extract "$EN" 'static int en7572_prepare(' en_prepare.c
 extract "$EN" 'static int en7572_set_tx_enable(' en_settx.c
 extract "$XP" 'static int airoha_xpon_epon_arm_tx(' xp_armtx.c

@@ -47,6 +47,10 @@ static void *airoha_pon_frontend_priv(struct airoha_pon_frontend *frontend)
 #include "en_bob16.c"
 #include "en_base.c"
 #include "en_mode.c"
+/* naoki66 (openwrt-pon-drivers-enhanced): helpers the enhanced prepare()
+ * calls must come before en_prepare.c. */
+#include "en_isepon.c"
+#include "en_calbase.c"
 #include "en_prepare.c"
 #include "en_settx.c"
 

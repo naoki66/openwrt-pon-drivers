@@ -48,6 +48,9 @@ static inline int atomic_xchg(int *p, int value) { int old = *p; *p = value; ret
 #define airoha_xpon_epon_is_1g(...) (false)
 #define airoha_xpon_epon_los(...) (false)
 #define airoha_xpon_xgpon_los(...) (false)
+/* naoki66 (openwrt-pon-drivers-enhanced): the XG-PON RX-stall watchdog is not
+ * under test here; the EPON recovery cases never reach a live O5 epoch. */
+#define airoha_xpon_xgpon_rx_stall(...) (false)
 #define airoha_xpon_leds_update(...) ((void)0)
 #define airoha_xpon_handle_optical_loss_locked(...) (false)
 #define airoha_xpon_xgpon_advance(...) ((void)0)
