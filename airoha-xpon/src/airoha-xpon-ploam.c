@@ -1178,6 +1178,10 @@ static int airoha_xpon_handle_ploamd(struct airoha_xpon *xpon,
 		    dest != AIROHA_XGPON_ALL_ONU_ID)
 			ret = -EINVAL;
 		else {
+			/* G.987.3: the Deactivate reason is wire bytes 5 and 6. */
+			dev_info_ratelimited(xpon->dev,
+					     "PLOAM Deactivate_ONU-ID: reason_code=0x%04x\n",
+					     (unsigned int)get_unaligned_be16(message + 4));
 			/* PLAIN_RESET preserves PHY sync; link_work resets the MAC after
 			 * releasing ploam_lock.
 			 */
