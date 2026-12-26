@@ -1013,6 +1013,7 @@ static int airoha_xpon_accept_ranging_time(struct airoha_xpon *xpon,
 	u32 eqd = get_unaligned_be32(message + 5);
 	bool absolute = message[4] & BIT(0);
 	bool positive = !(message[4] & BIT(1));
+	int ret;
 
 	if (xpon->onu_state == AIROHA_XGPON_O4) {
 		if (dest != xpon->onu_id || !absolute)
@@ -1021,24 +1022,23 @@ static int airoha_xpon_accept_ranging_time(struct airoha_xpon *xpon,
 		airoha_xgpon_write(xpon, AIROHA_XGPON_EQD,
 		                   airoha_xpon_scale_eqd(xpon->active_mode, eqd));
 		airoha_xpon_set_onu_state(xpon, AIROHA_XGPON_O5);
+		/* The OLT waits for the ranging ACK before provisioning the line. */
+		ret = airoha_xpon_send_ack(xpon, message[3],
+		                           AIROHA_XGPON_PLOAM_ACK_OK);
 		/* O5 marks line activation; service_ready tracks usable service GEMs. */
 		xpon->lifecycle = AIROHA_XPON_OPERATIONAL;
 		airoha_xpon_update_omci_link(xpon);
 		if (xpon->data_path.configured && xpon->pon_netdev)
 			airoha_xpon_set_data_path_link(xpon, true);
-		dev_info(
-			xpon->dev,
-			"PLOAM: absolute EqD=0x%08x; entered O5; service GEM/T-CONT mapping is still required\n",
-			eqd);
-		/* Record the O-state even when a closed TX gate blocks its ACK. */
-		airoha_xpon_send_ack(xpon, message[3],
-		                     AIROHA_XGPON_PLOAM_ACK_OK);
-		return 0;
+		dev_info(xpon->dev, "PLOAM: entered O5, EqD=0x%08x, ACK=%d\n",
+		         eqd, ret);
+		return ret;
 	}
 
 	if (xpon->onu_state != AIROHA_XGPON_O5 ||
-	    (dest != xpon->onu_id && dest != AIROHA_XGPON_BROADCAST_ID &&
-	     !airoha_xpon_dest_is_xgspon_broadcast(xpon, dest)))
+	    (dest != xpon->onu_id &&
+	     (absolute || (dest != AIROHA_XGPON_BROADCAST_ID &&
+	                   !airoha_xpon_dest_is_xgspon_broadcast(xpon, dest)))))
 		return -EINVAL;
 
 	if (absolute)
@@ -1050,6 +1050,9 @@ static int airoha_xpon_accept_ranging_time(struct airoha_xpon *xpon,
 	airoha_xgpon_write(xpon, AIROHA_XGPON_EQD,
 	                   airoha_xpon_scale_eqd(xpon->active_mode, xpon->eqd));
 
+	if (dest == xpon->onu_id && eqd)
+		return airoha_xpon_send_ack(xpon, message[3],
+		                             AIROHA_XGPON_PLOAM_ACK_OK);
 	return 0;
 }
 
@@ -1062,9 +1065,13 @@ static int airoha_xpon_accept_alloc_id(struct airoha_xpon *xpon,
 	u8 index;
 	int ret;
 
-	if (xpon->onu_state != AIROHA_XGPON_O5 || dest != xpon->onu_id ||
-	    alloc_id == xpon->onu_id)
+	if (xpon->onu_state != AIROHA_XGPON_O5 || dest != xpon->onu_id)
 		return -EINVAL;
+
+	/* T-CONT 0 already owns the ONU-ID for the lifetime of the activation. */
+	if (alloc_id == xpon->onu_id)
+		return airoha_xpon_send_ack(xpon, message[3],
+		                             AIROHA_XGPON_PLOAM_ACK_OK);
 
 	if (type == 1)
 		ret = airoha_xpon_find_or_create_tcont(xpon, alloc_id, &index);
@@ -1073,16 +1080,17 @@ static int airoha_xpon_accept_alloc_id(struct airoha_xpon *xpon,
 	else
 		ret = -EINVAL;
 
-	if (ret)
+	if (ret) {
 		airoha_xpon_send_ack(xpon, message[3],
 		                     AIROHA_XGPON_PLOAM_ACK_PROCESS_ERROR);
-	else
-		airoha_xpon_send_ack(xpon, message[3],
-		                     AIROHA_XGPON_PLOAM_ACK_OK);
+		return ret;
+	}
+
 	/* drain holds only ploam_lock; link_work applies under state_lock. */
-	if (!ret && type == 1 && READ_ONCE(xpon->data_path.pending_count))
+	if (type == 1 && READ_ONCE(xpon->data_path.pending_count))
 		atomic_set(&xpon->data_path_retry_pending, 1);
-	return ret;
+	return airoha_xpon_send_ack(xpon, message[3],
+	                             AIROHA_XGPON_PLOAM_ACK_OK);
 }
 
 /*
