@@ -71,6 +71,8 @@
 #define AIROHA_XGPON_SW_SET_KIDX        0x03e8
 #define AIROHA_XGPON_DBG_CAP_SETTING    0x0800
 #define AIROHA_XGPON_DBG_BWM_CHK_CTRL   0x0804
+/* Stock AN7583 BWmap check baseline: optional grant filters disabled. */
+#define AIROHA_XGPON_BWM_CHK_CTRL_STOCK 0x00820000
 #define AIROHA_XGPON_DBG_BWM_CHK_STS    0x0808
 #define AIROHA_XGPON_DBG_RESYNC         0x082c
 #define AIROHA_XGPON_RX_XGTC_CNT        0x0940
